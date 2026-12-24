@@ -460,6 +460,18 @@ try {
         -Pass (($edit7 -ceq 'にほんご') -and ($clip7.Trim() -ceq 'にほんご')) `
         -Expected 'にほんご' -Actual ("edit=[" + $edit7 + "] clip=[" + $clip7 + "]")
 
+    # --- TSF-12: 学習辞書の優先（TSF-07 で にほんご を確定した後の同じ入力） ---
+    Clear-AppText -Hwnd $np.MainWindowHandle
+    Send-TextVk 'nihongo'
+    Pump 400
+    Send-Tap -Vk 0x0D
+    Pump 700
+    $edit12 = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    $clip12 = Read-ClipboardAfterSelectAll -Hwnd $np.MainWindowHandle
+    Add-Check -Id 'TSF-12' -Case 'メモ帳: 学習後に nihongo + Enter を再実行 → 直前に確定した「にほんご」が優先される' `
+        -Pass (($edit12 -ceq 'にほんご') -and ($clip12.Trim() -ceq 'にほんご')) `
+        -Expected 'にほんご（学習辞書の優先）' -Actual ("edit=[" + $edit12 + "] clip=[" + $clip12 + "]")
+
     # --- TSF-05: Esc 1 回 → 生ローマ字に戻り Enter で生ローマ字確定 ---
     Clear-AppText -Hwnd $np.MainWindowHandle
     Send-TextVk 'nihongo'
@@ -556,16 +568,19 @@ else {
             Pump 600
             $edgeLoaded = Get-ModuleLoaded -ProcessName 'msedge' -ModuleName $DLL_NAME
             Diag ("edge loaded tsuzuri_tsf.dll=" + $edgeLoaded)
+            Add-Check -Id 'TSF-13' -Case 'Edge プロセスに tsuzuri_tsf.dll がロードされる（TIP が有効）' -Pass $edgeLoaded `
+                -Expected ("msedge のモジュールに " + $DLL_NAME) -Actual ("loaded=" + $edgeLoaded)
             Send-Tap -Vk 0x41 -Modifiers @(0x11); Pump 100
             [void](Send-Raw -Vk 0x2E); Pump 40; [void](Send-Raw -Vk 0x2E -Up); Pump 200
-            Send-TextVk 'nihongo'
+            # 学習辞書の影響を受けない語を使う（nihongo は TSF-07 で にほんご が学習され優先になるため）
+            Send-TextVk 'tenki'
             Pump 400
             Send-Tap -Vk 0x0D
             Pump 800
             $clipEdge = Read-ClipboardAfterSelectAll -Hwnd $edgeWin.MainWindowHandle
-            Add-Check -Id 'TSF-10' -Case 'ブラウザ（Edge）: nihongo + Enter → 確定「日本語」' `
-                -Pass ($clipEdge.Trim() -ceq '日本語') -Expected '日本語（DLL ロード=' + $edgeLoaded + '）' `
-                -Actual ("clip=[" + $clipEdge + "] loaded=" + $edgeLoaded)
+            Add-Check -Id 'TSF-10' -Case 'ブラウザ（Edge）: tenki + Enter → 確定「天気」' `
+                -Pass ($clipEdge.Trim() -ceq '天気') `
+                -Expected '天気' -Actual ("clip=[" + $clipEdge + "]")
         }
         catch {
             Add-Case -Id 'TSF-10' -Case 'ブラウザ（Edge）: nihongo + Enter → 日本語' -Status 'SKIP' -Detail ("自動化不成立: " + $_.Exception.Message)
