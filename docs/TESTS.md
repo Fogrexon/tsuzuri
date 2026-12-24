@@ -6,9 +6,9 @@
 文言が衝突した場合は SPEC を優先し、本書を直す。
 
 > **実施状況（2026-12-24 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
-> T-01〜T-08 を実施した。結果は 4.1 章。受入テスト 67 項目中 PASS 66 / FAIL 0 / SKIP 1（VSCode がランナーに無い）。
-> T-07 は Direct / Hiragana / Hiragana+LLM スタブ / 負の対照の全 91 本が PASS、欠け 0。
-> 残りは「未実施・残る制約」を 4.1 末尾に列挙。
+> T-01〜T-08（低レベルフック）と T-09（TSF TIP）を実施した。T-01〜T-08 は受入テスト 67 項目中 PASS 66 / FAIL 0 / SKIP 1
+> （VSCode がランナーに無い）、T-07 は 91 本すべて PASS で欠け 0。
+> **T-09 は 13 項目中 PASS 11 / FAIL 1（候補ポップアップが未実装）/ SKIP 1（VSCode）**、詳細は 4.1.5。
 
 ---
 
@@ -41,8 +41,9 @@ session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput
 | T-06 | タイポ補正の目視確認 | メモ帳 | 半自動 | 異綴り・n/m・促音・小書きが正しく救済。疑わしいフラグが立つ |
 | T-07 | **高速入力のキー取りこぼし**（SPEC 5.3） | エディタ＋3 アプリ | 可 | 200 文字 × 10 反復で欠け 0・余剰 0・順序入れ替わり 0 |
 | T-08 | 英数切替 | 3 アプリ | 可 | 切替後 1 打鍵目から正しいモード。和英混在で欠け・混入なし |
+| T-09 | **TSF TIP 実機 E2E**（`tsuzuri_tsf.dll`） | メモ帳/VSCode/Edge | 可 | 登録・言語プロファイル設定後に TIP がアプリへロードされ、確定・Esc 取消・候補選択・候補表示・学習辞書が実機で成立する |
 
-T-01〜T-06, T-08 は SPEC 5.1 / 3.3 の受け入れ確認。T-07 が本計画の追加項目（SPEC 5.3）。
+T-01〜T-06, T-08, T-09 は SPEC 5.1 / 3.3 の受け入れ確認。T-07 が本計画の追加項目（SPEC 5.3）。
 
 ---
 
@@ -233,6 +234,40 @@ powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 
    そのため「フックが受けたか」を測るときは、送り方を仮想キー（`-SendMode vk`）にする。
    Unicode 送信は「アプリに文字が届くか」の確認用と割り切る。どちらで測ったかをレポートに書く。
 
+### 2.10 T-09 TSF TIP（`tsuzuri_tsf.dll`）の実機 E2E 手順
+
+低レベルフックの `tsuzuri-win` とは別に、TSF TIP COM DLL が実アプリで本当に入力できるかを、受信した
+文字列で判定する（`tools/win/acceptance/Invoke-TsfE2E.ps1`、PowerShell 5.1 + 対話デスクトップ）。
+
+1. `cargo build -p tsuzuri-tsf --release` → `regsvr32 /s target\release\tsuzuri_tsf.dll`
+   - 確認: `HKLM\SOFTWARE\Classes\CLSID\{7D3A6A21-…}\InprocServer32` が DLL を指す、
+     `HKLM\SOFTWARE\Microsoft\CTF\TIP\{7D3A6A21-…}\LanguageProfile\0x00000411\{7D3A6A22-…}` が存在。
+2. TIP を言語プロファイルとして設定する（Windows PowerShell 5.1 の International コマンドレット）:
+   - `InputMethodTips = 0411:{CLSID}{ProfileGUID}`（例: `0411:{7D3A6A21-4B8E-4E63-9C4D-1F2E8B5A7301}{7D3A6A22-4B8E-4E63-9C4D-1F2E8B5A7302}`）。
+   - `New-WinUserLanguageList ja-JP` の `InputMethodTips` をクリアして上記 1 つにし、`Set-WinUserLanguageList -Force`。
+     続けて `Set-WinDefaultInputMethodOverride -InputTip <同上>`。
+   - 確認: `Get-WinUserLanguageList` にその tip が入る。
+3. メモ帳（classic `notepad.exe`）を起動してフォーカスし、`Get-Process notepad` の `Modules` に
+   `tsuzuri_tsf.dll` がロードされていることを確認する（＝ TIP がそのプロセスで有効）。
+4. `SendInput`（仮想キー）でローマ字を打鍵し、確定は **WM_GETTEXT（Edit コントロールの文字列）と
+   Ctrl+A→Ctrl+C のクリップボード**の両方で読む（構成中の文字は Edit に入らないため、判定は確定後に行う）。
+5. 判定項目（TSF-01〜TSF-13、`report.md` 参照）:
+   - 登録 / 言語プロファイル設定 / アプリへの DLL ロード
+   - `nihongo` + Enter → **日本語**（メモ帳・Edge）
+   - Space → Down → Enter → 2 番目の候補 **にほんご**（候補切替がコアで動く）
+   - Esc → Enter → 取消で生ローマ字 **nihongo** / Esc ×2 → 入力破棄
+   - **候補ポップアップの可視化**: Space の前後で、可視トップレベルウィンドウ（EnumWindows）と
+     アプリの UIA サブツリーを比較し、候補 UI が新たに現れるか（＋スクリーンショットを保存）
+   - 学習辞書 `%APPDATA%\tsuzuri\learning.json` に `nihongo → 日本語` が記録され、再入力で優先される
+6. 終了時に言語リストを元に戻し `regsvr32 /u /s` で登録解除する（`-KeepRegistered` で残す）。
+
+注意:
+- TSF DLL はアプリのプロセス内で動く。設定（`TSUZURI_*` 環境変数・`%APPDATA%\tsuzuri\tsuzuri.toml`）は
+  起動したアプリの環境を継承する。テストは `TSUZURI_*` を消して固定ダミー（未設定時フォールバック）で行う。
+- 学習辞書は `%APPDATA%\tsuzuri\learning.json` の既定パスを使う。テスト開始時に消しておく。
+- 候補ポップアップの判定は「新たな可視ウィンドウ」または「UIA のリスト/リスト項目に候補文字が入る」の
+  観測。観測できなければ FAIL とする（テストが通らない機能を PASS にしない）。
+
 ---
 
 ## 3. 自動化
@@ -247,6 +282,7 @@ powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 
 | `tools/win/acceptance/Invoke-TsuzuriAcceptance.ps1` | T-01〜T-06・T-08 の自動実行（エディタ／メモ帳／Edge、stderr の候補・RAW・`[? cost=]` を検証） |
 | `tools/win/acceptance/Invoke-T07KeyDrop.ps1` | T-07 のオーケストレータ（IME 起動・停止、`--sim` で期待値生成、direct/hiragana/off-check、スタブ起動） |
 | `tools/win/acceptance/stub_openai_server.py` | T-07 の LLM 変換待ち条件用 OpenAI 互換スタブ（遅延 ms 指定、読みをそのまま返す） |
+| `tools/win/acceptance/Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E（regsvr32、言語プロファイル、メモ帳/Edge 打鍵、候補 UI 観測、学習辞書、後片付け） |
 | `tools/win/acceptance/README.md` | 受入テストの実行手順 |
 
 CI ワークフロー `.github/workflows/windows-acceptance.yml`（`workflow_dispatch`）で上記をすべて実行する
@@ -265,7 +301,7 @@ T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。
 - 実行 commit: `d7ded2cb4daa8a73573a137fc988a7fd4f4babec`
 - Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51506741682
 - 生ログ: 上記 run の artifact `windows-acceptance-results`（`results/t07-direct`・`t07-hiragana`・`t07-hiragana-llm`・`t07-off-check`・`acceptance`）
-- 環境: `runnervm8z2it\runneradmin` / 対話デスクトップ session 2（console Active） / interactive=True / 画面 1024x768 /
+- 環境: Windows Server 2025 Datacenter Build 26100（`windows-latest`） / `runnervm8z2it\runneradmin` / 対話デスクトップ session 2（console Active） / interactive=True / 画面 1024x768 /
   PowerShell 7.6.11（`pwsh -STA`） / Rust 1.100.1 / 学習辞書 OFF（`TSUZURI_LEARNING_ENABLED=false`）。
   メモ帳あり、Edge あり、VSCode（`code`）なし。
 - 再現: Actions → windows-acceptance → Run workflow（main）。ローカル Windows では 5 章のスクリプトを
@@ -318,13 +354,49 @@ T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。
    - T-03 候補表示の正規表現が非選択候補の `]` を要求していた → リテラル判定に修正（`e05c7f6`）。
    - T-04「Esc 2 回後の Enter は何も出さない」が、空になった後の Enter 素通し（改行）を誤判定 → 破棄直後の空欄と変換後非混入を判定（`e05c7f6`）。
 
-#### 4.1.4 未実施・残る制約
+#### 4.1.4 T-09 TSF TIP E2E の結果 — 2026-12-24
+
+- 実行: `windows-acceptance` workflow の `tsf` ジョブ（`run_acceptance=false` で TSF のみ実行）
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51534116852
+- 実行 commit: `018e7b7`（TSF 実装は `0259e22` 以降、追加の TSF 修正コミットなし）
+- 環境: Windows Server 2025 Datacenter Build 26100（`windows-latest`）、session 2、runneradmin（admin）、PowerShell 5.1.26100
+- 生ログ: 上記 run の artifact `windows-tsf-results`（`report.md` / `results.json` / `diagnostics.txt` /
+  `tsf-candidates-state.png` / `tsuzuri-learning.json`）
+- 結果: **13 項目中 PASS 11 / FAIL 1 / SKIP 1**
+
+| ID | 合否 | 実測 |
+|---|---|---|
+| TSF-01 | PASS | `regsvr32 /s` exit 0。`InprocServer32` が `tsuzuri_tsf.dll`、CTF TIP LanguageProfile `0x00000411` 存在 |
+| TSF-02 | PASS | ja-JP の `InputMethodTips` に `0411:{CLSID}{ProfileGUID}` を設定し `Get-WinUserLanguageList` に反映 |
+| TSF-03 | PASS | メモ帳プロセスに `tsuzuri_tsf.dll` がロード |
+| TSF-04 | PASS | メモ帳 `nihongo` + Enter → **日本語**（`WM_GETTEXT` とクリップボード一致） |
+| TSF-05 | PASS | `nihongo` + Esc + Enter → **nihongo**（取消で生ローマ字確定） |
+| TSF-06 | PASS | `nihongo` + Esc×2 + Enter → 空（変換後も生ローマ字も残らない） |
+| TSF-07 | PASS | Space → Down → Enter → **にほんご**（候補 2 番目を確定。候補列はコアで動作） |
+| TSF-08 | **FAIL** | **候補ポップアップ未観測**。Space 前後で可視ウィンドウ新規 0・UIA 新規 0。スクリーンショットはインラインの構成文字「日本語」のみで一覧なし（TSF に候補 UI が未実装） |
+| TSF-09 | PASS | `%APPDATA%\tsuzuri\learning.json` に `nihongo → 日本語` を記録 |
+| TSF-10 | PASS | Edge: `tenki` + Enter → **天気** |
+| TSF-11 | SKIP | VSCode がランナーに無い |
+| TSF-12 | PASS | 学習後の `nihongo` + Enter → **にほんご**（学習辞書が優先） |
+| TSF-13 | PASS | `msedge` プロセスに `tsuzuri_tsf.dll` ロード |
+
+補足:
+- Edge で最初 `nihongo` を試したところ `にほんご` が確定した。TSF-07 で `にほんご` を確定したため学習辞書が
+  `nihongo → にほんご` を最優先にした結果（TSF-12 で確認）。仕様どおりの学習優先なので、Edge のテストは
+  学習の影響を受けない `tenki` に変更した。
+- 候補 UI 以外（登録・言語プロファイル・キー受理・構成・確定・Esc・候補切替・学習・Edge）は実測 PASS。
+  **低レベルフックへ戻す必要はなく、不足は TSF の候補 UI（候補一覧の可視化）だけ**と判断する。
+- 候補 UI は入力実装へ `delegate_work`（再現: run 51534116852 の TSF-08）で依頼済み。修正後に再実行して判定する。
+
+#### 4.1.5 未実施・残る制約
 
 - **VSCode**: ランナーに `code` が無く未実施（テスト用エディタ・メモ帳・Edge で確認）。
 - **実モデル（llama.cpp サイドカー）での T-07**: 未実施（OpenAI 互換スタブで代用）。
 - **T-07 バースト（間隔 0）**: 合否対象外の補助条件。今回未実施。
 - 管理者権限の対象ウィンドウ、Windows IME オン状態、画面ロック中: 未実施（2.9 の対象外）。
 - 実行環境は Windows Server 系ランナー（`windows-latest`）の 1024x768 デスクトップ。Windows 11 デスクトップそのもの・Win11 版 Notepad では未確認。
+- TSF: VSCode はランナーに無く未実施。候補ポップアップは TSF に未実装のため TSF-08 は FAIL（修正依頼中）。
+  言語バー UI の手動操作・既定以外の言語構成・リモートモデル（`local-llm`）での TSF 入力は未実施。
 
 ### 4.2 Linux 上の自己試験（2026-12-24）
 
