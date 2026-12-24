@@ -18,6 +18,7 @@ use tracing::{info, warn};
 use crate::converter::{
     ConversionEngine, FixedDummyEngine, LocalLlamaEngine, OpenAiCompatibleConfig,
 };
+use crate::learning::{default_learning_dict_path, LearningDictionary};
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -52,6 +53,26 @@ pub enum EnterBehavior {
 pub struct TsuzuriConfig {
     pub engine: EngineConfig,
     pub input: InputConfig,
+    pub learning: LearningConfig,
+}
+
+/// Learning dictionary configuration (SPEC.md §3.5).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LearningConfig {
+    /// Enable recording and prioritizing committed `(romaji -> Japanese)` pairs.
+    pub enabled: bool,
+    /// Optional custom path for `learning.json` (defaults to OS user data directory).
+    pub path: Option<PathBuf>,
+}
+
+impl Default for LearningConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            path: None,
+        }
+    }
 }
 
 /// Conversion engine configuration. Endpoint and model intentionally default to `None`.
@@ -210,6 +231,19 @@ impl TsuzuriConfig {
                 _ => {}
             }
         }
+        if let Ok(v) = env::var("TSUZURI_LEARNING_ENABLED") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "0" | "false" | "no" | "off" => self.learning.enabled = false,
+                "1" | "true" | "yes" | "on" => self.learning.enabled = true,
+                _ => {}
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_LEARNING_PATH") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.learning.path = Some(PathBuf::from(trimmed));
+            }
+        }
     }
 }
 
@@ -306,6 +340,32 @@ pub fn build_engine(cfg: &TsuzuriConfig) -> Box<dyn ConversionEngine> {
     }
 }
 
+/// Builds a [`LearningDictionary`] from configuration.
+///
+/// Defaults to the user's OS data directory (`default_learning_dict_path`) unless
+/// disabled via `learning.enabled = false` or `TSUZURI_LEARNING_ENABLED=false`.
+pub fn build_learning_dictionary(cfg: &TsuzuriConfig) -> LearningDictionary {
+    if !cfg.learning.enabled {
+        info!("学習辞書は設定により無効化されています。");
+        return LearningDictionary::disabled();
+    }
+    let path = cfg
+        .learning
+        .path
+        .clone()
+        .or_else(default_learning_dict_path);
+    match path {
+        Some(p) => {
+            info!(path = %p.display(), "ユーザー学習辞書を初期化します。");
+            LearningDictionary::open_or_create(p)
+        }
+        None => {
+            warn!("ユーザーディレクトリを取得できないため学習辞書をメモリ内モードで動作させます。");
+            LearningDictionary::in_memory()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,10 +428,14 @@ mod tests {
             [engine]
             endpoint = ""
             model = ""
+            [learning]
+            enabled = false
             "#,
         )
         .expect("parse empty toml");
         let engine = build_engine(&cfg);
         assert_eq!(engine.name(), "FixedDummy");
+        let dict = build_learning_dictionary(&cfg);
+        assert!(!dict.is_enabled());
     }
 }

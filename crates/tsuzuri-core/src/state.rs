@@ -1,8 +1,16 @@
 //! Platform-independent IME input state machine (`Empty` -> `Composing` -> `Converting`).
+//!
+//! Integrates:
+//! - Weighted lattice DP romaji->hiragana decoding (`[RomajiCandidate; 3]` + `is_suspicious`)
+//! - `Tab` / `↑` / `↓` candidate cycling in both `Composing` (3 DP candidates) and `Converting`
+//! - `Esc` cancel returning to raw romaji (SPEC.md §3.3)
+//! - Conditional raw-romaji handoff to `ConversionEngine` ONLY when `best_cost > 0.0` (SPEC.md §3.4)
+//! - User learning dictionary prioritizing committed `(romaji -> Japanese)` pairs (SPEC.md §3.5)
 
 use crate::config::EnterBehavior;
 use crate::converter::{ConversionCandidate, ConversionEngine, ConversionRequest};
-use crate::romaji::RomajiConverter;
+use crate::learning::LearningDictionary;
+use crate::romaji::{RomajiCandidate, RomajiConverter, RomajiLatticeResult};
 
 /// Modifier key state accompanying a key event.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -99,13 +107,27 @@ pub enum ImePhase {
 }
 
 /// Immutable snapshot of current composition state for frontends (console, candidate UI, TSF).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompositionView {
     pub mode: ImeMode,
     pub phase: ImePhase,
+    /// Raw romaji keystrokes entered during the current composition.
+    pub raw_romaji: String,
+    /// Selected Hiragana string produced by the weighted lattice DP.
     pub hiragana: String,
-    pub pending_romaji: String,
+    /// Top 3 weighted lattice DP Hiragana candidates (populated while non-empty).
+    pub romaji_candidates: Vec<RomajiCandidate>,
+    /// Currently highlighted index inside `romaji_candidates` (0..3).
+    pub selected_romaji_index: usize,
+    /// `true` when the lattice DP best cost > 0.0 (SPEC.md §3.3).
+    pub is_suspicious: bool,
+    /// Best lattice DP cost (`0.0` on clean exact input).
+    pub best_romaji_cost: f32,
+    /// `true` after `Esc` cancels conversion/composition back to raw romaji (SPEC.md §3.3).
+    pub showing_raw_romaji: bool,
+    /// Kana-to-Kanji candidates in `Converting` phase.
     pub candidates: Vec<ConversionCandidate>,
+    /// Currently highlighted index inside `candidates`.
     pub selected_index: usize,
 }
 
@@ -114,7 +136,13 @@ impl CompositionView {
     pub fn preedit_text(&self) -> String {
         match self.phase {
             ImePhase::Empty => String::new(),
-            ImePhase::Composing => format!("{}{}", self.hiragana, self.pending_romaji),
+            ImePhase::Composing => {
+                if self.showing_raw_romaji {
+                    self.raw_romaji.clone()
+                } else {
+                    self.hiragana.clone()
+                }
+            }
             ImePhase::Converting => self
                 .candidates
                 .get(self.selected_index)
@@ -125,7 +153,7 @@ impl CompositionView {
 }
 
 /// Action returned by [`ImeSession::handle_key`] to tell the platform frontend what to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ImeAction {
     /// Do not swallow the key; let the OS / target application process it normally.
     PassThrough,
@@ -139,17 +167,21 @@ pub enum ImeAction {
 
 const MAX_LEFT_CONTEXT_CHARS: usize = 64;
 
-/// Core IME session owning the romaji converter, state machine, left context, and engine.
+/// Core IME session owning the lattice DP romaji converter, state machine,
+/// left context, learning dictionary, and pluggable conversion engine.
 pub struct ImeSession {
     mode: ImeMode,
     phase: ImePhase,
     romaji: RomajiConverter,
-    hiragana: String,
+    lattice_result: Option<RomajiLatticeResult>,
+    selected_romaji_index: usize,
+    showing_raw_romaji: bool,
     candidates: Vec<ConversionCandidate>,
     selected_index: usize,
     left_context: String,
     enter_behavior: EnterBehavior,
     max_candidates: usize,
+    learning: LearningDictionary,
     engine: Box<dyn ConversionEngine>,
 }
 
@@ -159,12 +191,15 @@ impl ImeSession {
             mode: ImeMode::Hiragana,
             phase: ImePhase::Empty,
             romaji: RomajiConverter::new(),
-            hiragana: String::new(),
+            lattice_result: None,
+            selected_romaji_index: 0,
+            showing_raw_romaji: false,
             candidates: Vec::new(),
             selected_index: 0,
             left_context: String::new(),
             enter_behavior: EnterBehavior::ConvertAndCommit,
             max_candidates: 5,
+            learning: LearningDictionary::in_memory(),
             engine,
         }
     }
@@ -177,6 +212,15 @@ impl ImeSession {
     pub fn with_max_candidates(mut self, max_candidates: usize) -> Self {
         self.max_candidates = max_candidates.max(1);
         self
+    }
+
+    pub fn with_learning_dictionary(mut self, learning: LearningDictionary) -> Self {
+        self.learning = learning;
+        self
+    }
+
+    pub fn learning(&self) -> &LearningDictionary {
+        &self.learning
     }
 
     pub fn set_mode(&mut self, mode: ImeMode) {
@@ -203,12 +247,44 @@ impl ImeSession {
         &self.left_context
     }
 
+    fn current_hiragana(&self) -> String {
+        self.lattice_result
+            .as_ref()
+            .map(|r| r.candidates[self.selected_romaji_index.min(2)].hiragana.clone())
+            .unwrap_or_default()
+    }
+
+    fn current_best_cost(&self) -> f32 {
+        self.lattice_result
+            .as_ref()
+            .map(|r| r.best_cost())
+            .unwrap_or(0.0)
+    }
+
+    fn current_is_suspicious(&self) -> bool {
+        self.lattice_result
+            .as_ref()
+            .map(|r| r.is_suspicious())
+            .unwrap_or(false)
+    }
+
     pub fn view(&self) -> CompositionView {
+        let romaji_candidates = self
+            .lattice_result
+            .as_ref()
+            .map(|r| r.candidates.to_vec())
+            .unwrap_or_default();
+
         CompositionView {
             mode: self.mode,
             phase: self.phase,
-            hiragana: self.hiragana.clone(),
-            pending_romaji: self.romaji.pending().to_string(),
+            raw_romaji: self.romaji.raw().to_string(),
+            hiragana: self.current_hiragana(),
+            romaji_candidates,
+            selected_romaji_index: self.selected_romaji_index,
+            is_suspicious: self.current_is_suspicious(),
+            best_romaji_cost: self.current_best_cost(),
+            showing_raw_romaji: self.showing_raw_romaji,
             candidates: self.candidates.clone(),
             selected_index: self.selected_index,
         }
@@ -217,7 +293,9 @@ impl ImeSession {
     /// Resets the current composition (e.g. on focus loss) without changing mode or context.
     pub fn reset_composition(&mut self) {
         self.romaji.clear();
-        self.hiragana.clear();
+        self.lattice_result = None;
+        self.selected_romaji_index = 0;
+        self.showing_raw_romaji = false;
         self.candidates.clear();
         self.selected_index = 0;
         self.phase = ImePhase::Empty;
@@ -225,17 +303,14 @@ impl ImeSession {
 
     /// Feeds an OS-agnostic key event into the state machine.
     pub fn handle_key(&mut self, event: KeyEvent) -> ImeAction {
-        // 1. IME toggle always works in any mode.
         if event.code == KeyCode::ToggleIme {
             return self.toggle_mode();
         }
 
-        // 2. Direct mode passes everything through.
         if self.mode == ImeMode::Direct {
             return ImeAction::PassThrough;
         }
 
-        // 3. Ctrl or Alt shortcuts pass through when Empty (or let app handle copy/paste etc.).
         if (event.modifiers.ctrl || event.modifiers.alt) && self.phase == ImePhase::Empty {
             return ImeAction::PassThrough;
         }
@@ -256,15 +331,19 @@ impl ImeSession {
             ImeMode::Hiragana => {
                 self.mode = ImeMode::Direct;
                 if self.phase != ImePhase::Empty {
+                    let raw = self.romaji.raw().to_string();
                     let text = match self.phase {
                         ImePhase::Converting => self
                             .candidates
                             .get(self.selected_index)
                             .map(|c| c.text.clone())
-                            .unwrap_or_else(|| self.hiragana.clone()),
+                            .unwrap_or_else(|| self.current_hiragana()),
                         ImePhase::Composing => {
-                            let flushed = self.romaji.flush();
-                            format!("{}{}", self.hiragana, flushed)
+                            if self.showing_raw_romaji {
+                                raw.clone()
+                            } else {
+                                self.current_hiragana()
+                            }
                         }
                         ImePhase::Empty => String::new(),
                     };
@@ -285,8 +364,10 @@ impl ImeSession {
     fn handle_empty(&mut self, event: KeyEvent) -> ImeAction {
         match event.code {
             KeyCode::Char(ch) if ch.is_ascii_graphic() => {
-                let emitted = self.romaji.push_char(ch);
-                self.hiragana.push_str(&emitted);
+                let decoded = self.romaji.push_char(ch);
+                self.lattice_result = Some(decoded);
+                self.selected_romaji_index = 0;
+                self.showing_raw_romaji = false;
                 self.phase = ImePhase::Composing;
                 ImeAction::Updated(self.view())
             }
@@ -296,28 +377,69 @@ impl ImeSession {
 
     fn handle_composing(&mut self, event: KeyEvent) -> ImeAction {
         match event.code {
-            KeyCode::Char(ch) if ch.is_ascii_graphic() && !event.modifiers.ctrl && !event.modifiers.alt => {
-                let emitted = self.romaji.push_char(ch);
-                self.hiragana.push_str(&emitted);
+            KeyCode::Char(ch)
+                if ch.is_ascii_graphic() && !event.modifiers.ctrl && !event.modifiers.alt =>
+            {
+                let decoded = self.romaji.push_char(ch);
+                self.lattice_result = Some(decoded);
+                self.selected_romaji_index = 0;
+                self.showing_raw_romaji = false;
                 ImeAction::Updated(self.view())
             }
             KeyCode::Backspace => {
-                if !self.romaji.backspace() {
-                    self.hiragana.pop();
-                }
-                if self.hiragana.is_empty() && self.romaji.pending().is_empty() {
-                    self.phase = ImePhase::Empty;
+                self.romaji.backspace();
+                if self.romaji.is_empty() {
+                    self.reset_composition();
+                } else {
+                    self.lattice_result = Some(self.romaji.decode());
+                    self.selected_romaji_index = 0;
                 }
                 ImeAction::Updated(self.view())
             }
+            // Tab / Down / Up cycle through the 3 weighted-lattice DP Hiragana candidates (SPEC.md §3.3).
+            KeyCode::Down => {
+                self.showing_raw_romaji = false;
+                self.selected_romaji_index = (self.selected_romaji_index + 1) % 3;
+                ImeAction::Updated(self.view())
+            }
+            KeyCode::Up => {
+                self.showing_raw_romaji = false;
+                self.selected_romaji_index = if self.selected_romaji_index == 0 {
+                    2
+                } else {
+                    self.selected_romaji_index - 1
+                };
+                ImeAction::Updated(self.view())
+            }
+            KeyCode::Tab => {
+                self.showing_raw_romaji = false;
+                if event.modifiers.shift {
+                    self.selected_romaji_index = if self.selected_romaji_index == 0 {
+                        2
+                    } else {
+                        self.selected_romaji_index - 1
+                    };
+                } else {
+                    self.selected_romaji_index = (self.selected_romaji_index + 1) % 3;
+                }
+                ImeAction::Updated(self.view())
+            }
+            // Esc: first press reverts to raw romaji; second press clears composition (SPEC.md §3.3).
             KeyCode::Escape => {
-                self.reset_composition();
+                if !self.showing_raw_romaji && !self.romaji.is_empty() {
+                    self.showing_raw_romaji = true;
+                } else {
+                    self.reset_composition();
+                }
                 ImeAction::Updated(self.view())
             }
             KeyCode::NonConvert => {
-                let flushed = self.romaji.flush();
-                self.hiragana.push_str(&flushed);
-                let text = self.hiragana.clone();
+                let raw = self.romaji.raw().to_string();
+                let text = if self.showing_raw_romaji {
+                    raw.clone()
+                } else {
+                    self.current_hiragana()
+                };
                 self.reset_composition();
                 self.push_left_context(&text);
                 ImeAction::Commit {
@@ -325,12 +447,25 @@ impl ImeSession {
                     view: self.view(),
                 }
             }
-            KeyCode::Space | KeyCode::Convert => self.start_conversion(false),
+            KeyCode::Space | KeyCode::Convert => {
+                self.showing_raw_romaji = false;
+                self.start_conversion(false)
+            }
             KeyCode::Enter => {
-                if event.modifiers.shift || self.enter_behavior == EnterBehavior::CommitHiragana {
-                    let flushed = self.romaji.flush();
-                    self.hiragana.push_str(&flushed);
-                    let text = self.hiragana.clone();
+                if self.showing_raw_romaji {
+                    let text = self.romaji.raw().to_string();
+                    self.reset_composition();
+                    self.push_left_context(&text);
+                    ImeAction::Commit {
+                        text,
+                        view: self.view(),
+                    }
+                } else if event.modifiers.shift
+                    || self.enter_behavior == EnterBehavior::CommitHiragana
+                {
+                    let raw = self.romaji.raw().to_string();
+                    let text = self.current_hiragana();
+                    self.learning.record(&raw, &text);
                     self.reset_composition();
                     self.push_left_context(&text);
                     ImeAction::Commit {
@@ -378,11 +513,13 @@ impl ImeSession {
                 ImeAction::Updated(self.view())
             }
             KeyCode::Enter => {
+                let raw = self.romaji.raw().to_string();
                 let text = self
                     .candidates
                     .get(self.selected_index)
                     .map(|c| c.text.clone())
-                    .unwrap_or_else(|| self.hiragana.clone());
+                    .unwrap_or_else(|| self.current_hiragana());
+                self.learning.record(&raw, &text);
                 self.reset_composition();
                 self.push_left_context(&text);
                 ImeAction::Commit {
@@ -390,24 +527,39 @@ impl ImeSession {
                     view: self.view(),
                 }
             }
-            KeyCode::Escape | KeyCode::Backspace => {
+            // Esc cancels conversion and reverts preedit to raw romaji (SPEC.md §3.3).
+            KeyCode::Escape => {
                 self.candidates.clear();
                 self.selected_index = 0;
+                self.showing_raw_romaji = true;
                 self.phase = ImePhase::Composing;
                 ImeAction::Updated(self.view())
             }
-            KeyCode::Char(ch) if ch.is_ascii_graphic() && !event.modifiers.ctrl && !event.modifiers.alt => {
-                // Commit currently selected candidate and begin a new composition with `ch`.
+            // Backspace returns to Hiragana composing without losing the reading.
+            KeyCode::Backspace => {
+                self.candidates.clear();
+                self.selected_index = 0;
+                self.showing_raw_romaji = false;
+                self.phase = ImePhase::Composing;
+                ImeAction::Updated(self.view())
+            }
+            KeyCode::Char(ch)
+                if ch.is_ascii_graphic() && !event.modifiers.ctrl && !event.modifiers.alt =>
+            {
+                let prev_raw = self.romaji.raw().to_string();
                 let committed = self
                     .candidates
                     .get(self.selected_index)
                     .map(|c| c.text.clone())
-                    .unwrap_or_else(|| self.hiragana.clone());
+                    .unwrap_or_else(|| self.current_hiragana());
+                self.learning.record(&prev_raw, &committed);
                 self.reset_composition();
                 self.push_left_context(&committed);
 
-                let emitted = self.romaji.push_char(ch);
-                self.hiragana.push_str(&emitted);
+                let decoded = self.romaji.push_char(ch);
+                self.lattice_result = Some(decoded);
+                self.selected_romaji_index = 0;
+                self.showing_raw_romaji = false;
                 self.phase = ImePhase::Composing;
 
                 ImeAction::Commit {
@@ -420,24 +572,59 @@ impl ImeSession {
     }
 
     fn start_conversion(&mut self, commit_immediately: bool) -> ImeAction {
-        let flushed = self.romaji.flush();
-        self.hiragana.push_str(&flushed);
-
-        if self.hiragana.is_empty() {
+        let reading = self.current_hiragana();
+        if reading.is_empty() {
             self.reset_composition();
             return ImeAction::Updated(self.view());
         }
 
+        let raw_romaji = self.romaji.raw().to_string();
+        let best_cost = self.current_best_cost();
+        let suspicious = self.current_is_suspicious();
+
+        // SPEC.md §3.5: Check learning dictionary first for exact romaji matches.
+        let learned = self.learning.lookup(&raw_romaji);
+
+        // SPEC.md §3.4: Fast path for cost == 0.0 -> do NOT attach raw_romaji.
         let req = ConversionRequest {
-            reading: self.hiragana.clone(),
+            reading: reading.clone(),
             left_context: self.left_context.clone(),
             max_candidates: self.max_candidates,
+            raw_romaji: if suspicious {
+                Some(raw_romaji.clone())
+            } else {
+                None
+            },
+            romaji_cost: if suspicious { best_cost } else { 0.0 },
         };
 
+        // Fast-path commit when immediately committing and a learned entry exists?
+        // Still invoke engine unless engine is skipped, or merge learned ahead of engine candidates.
         match self.engine.convert(&req) {
-            Ok(result) if !result.candidates.is_empty() => {
+            Ok(result) => {
+                let mut merged: Vec<ConversionCandidate> = Vec::with_capacity(self.max_candidates);
+                for text in learned {
+                    if !merged.iter().any(|c| c.text == text) {
+                        merged.push(ConversionCandidate::with_annotation(text, "learned"));
+                    }
+                }
+                for cand in result.candidates {
+                    if !merged.iter().any(|c| c.text == cand.text) {
+                        merged.push(cand);
+                    }
+                }
+                merged.truncate(self.max_candidates.max(1));
+
+                if merged.is_empty() {
+                    return ImeAction::ConversionError {
+                        message: format!("engine {} returned no candidates", self.engine.name()),
+                        view: self.view(),
+                    };
+                }
+
                 if commit_immediately {
-                    let text = result.candidates[0].text.clone();
+                    let text = merged[0].text.clone();
+                    self.learning.record(&raw_romaji, &text);
                     self.reset_composition();
                     self.push_left_context(&text);
                     ImeAction::Commit {
@@ -445,16 +632,12 @@ impl ImeSession {
                         view: self.view(),
                     }
                 } else {
-                    self.candidates = result.candidates;
+                    self.candidates = merged;
                     self.selected_index = 0;
                     self.phase = ImePhase::Converting;
                     ImeAction::Updated(self.view())
                 }
             }
-            Ok(_) => ImeAction::ConversionError {
-                message: format!("engine {} returned no candidates", self.engine.name()),
-                view: self.view(),
-            },
             Err(err) => ImeAction::ConversionError {
                 message: err.to_string(),
                 view: self.view(),
@@ -474,6 +657,8 @@ impl ImeSession {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
     use crate::converter::{ConversionError, ConversionResult, FixedDummyEngine};
 
@@ -490,6 +675,21 @@ mod tests {
                 model: "broken-model".into(),
                 message: "connection refused".into(),
             })
+        }
+    }
+
+    struct RecordingEngine {
+        requests: Arc<Mutex<Vec<ConversionRequest>>>,
+    }
+
+    impl ConversionEngine for RecordingEngine {
+        fn name(&self) -> &str {
+            "RecordingEngine"
+        }
+
+        fn convert(&self, req: &ConversionRequest) -> Result<ConversionResult, ConversionError> {
+            self.requests.lock().unwrap().push(req.clone());
+            FixedDummyEngine::new().convert(req)
         }
     }
 
@@ -512,7 +712,8 @@ mod tests {
         type_ascii(&mut session, "nihongo");
         assert_eq!(session.phase(), ImePhase::Composing);
         assert_eq!(session.view().hiragana, "にほんご");
-        assert_eq!(session.view().pending_romaji, "");
+        assert_eq!(session.view().romaji_candidates.len(), 3);
+        assert!(!session.view().is_suspicious);
 
         match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
             ImeAction::Commit { text, view } => {
@@ -525,12 +726,33 @@ mod tests {
     }
 
     #[test]
+    fn tab_and_arrows_switch_three_dp_candidates_during_composing() {
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        type_ascii(&mut session, "tsuzuri");
+        assert_eq!(session.view().selected_romaji_index, 0);
+        assert_eq!(session.view().hiragana, "つずり");
+
+        // Tab moves to candidate 1 (つづり, variant cost 0.1)
+        session.handle_key(KeyEvent::key(KeyCode::Tab));
+        assert_eq!(session.view().selected_romaji_index, 1);
+        assert_eq!(session.view().hiragana, "つづり");
+
+        // Down moves to candidate 2
+        session.handle_key(KeyEvent::key(KeyCode::Down));
+        assert_eq!(session.view().selected_romaji_index, 2);
+
+        // Up returns to candidate 1
+        session.handle_key(KeyEvent::key(KeyCode::Up));
+        assert_eq!(session.view().selected_romaji_index, 1);
+        assert_eq!(session.view().hiragana, "つづり");
+    }
+
+    #[test]
     fn space_convert_cycles_candidates_and_commits() {
         let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
         type_ascii(&mut session, "tsuduri");
         assert_eq!(session.view().hiragana, "つづり");
 
-        // Space starts conversion
         let action = session.handle_key(KeyEvent::key(KeyCode::Space));
         match action {
             ImeAction::Updated(view) => {
@@ -541,7 +763,6 @@ mod tests {
             other => panic!("expected Updated, got {other:?}"),
         }
 
-        // Next candidate via Space
         let action = session.handle_key(KeyEvent::key(KeyCode::Space));
         match action {
             ImeAction::Updated(view) => {
@@ -551,7 +772,6 @@ mod tests {
             other => panic!("expected Updated, got {other:?}"),
         }
 
-        // Previous candidate via Up
         let action = session.handle_key(KeyEvent::key(KeyCode::Up));
         match action {
             ImeAction::Updated(view) => {
@@ -561,7 +781,6 @@ mod tests {
             other => panic!("expected Updated, got {other:?}"),
         }
 
-        // Enter commits selected candidate
         match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
             ImeAction::Commit { text, view } => {
                 assert_eq!(text, "綴り");
@@ -572,35 +791,33 @@ mod tests {
     }
 
     #[test]
-    fn escape_cancels_conversion_then_clears_composition() {
+    fn escape_reverts_to_raw_romaji_then_clears() {
         let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
         type_ascii(&mut session, "nihongo");
         session.handle_key(KeyEvent::key(KeyCode::Convert));
         assert_eq!(session.phase(), ImePhase::Converting);
 
-        // First Esc returns to Composing
+        // First Esc cancels conversion and reverts preedit to raw romaji (SPEC.md §3.3).
         session.handle_key(KeyEvent::key(KeyCode::Escape));
         assert_eq!(session.phase(), ImePhase::Composing);
-        assert_eq!(session.view().hiragana, "にほんご");
+        assert!(session.view().showing_raw_romaji);
+        assert_eq!(session.view().preedit_text(), "nihongo");
 
-        // Second Esc clears to Empty
+        // Second Esc clears to Empty.
         session.handle_key(KeyEvent::key(KeyCode::Escape));
         assert_eq!(session.phase(), ImePhase::Empty);
-        assert_eq!(session.view().hiragana, "");
+        assert_eq!(session.view().raw_romaji, "");
     }
 
     #[test]
-    fn backspace_deletes_pending_then_hiragana() {
+    fn backspace_updates_raw_buffer_and_returns_to_empty() {
         let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
-        type_ascii(&mut session, "kash");
+        type_ascii(&mut session, "ka");
         assert_eq!(session.view().hiragana, "か");
-        assert_eq!(session.view().pending_romaji, "sh");
 
         session.handle_key(KeyEvent::key(KeyCode::Backspace));
-        assert_eq!(session.view().pending_romaji, "s");
-        session.handle_key(KeyEvent::key(KeyCode::Backspace));
-        assert_eq!(session.view().pending_romaji, "");
-        assert_eq!(session.view().hiragana, "か");
+        assert_eq!(session.view().raw_romaji, "k");
+        assert_eq!(session.phase(), ImePhase::Composing);
 
         session.handle_key(KeyEvent::key(KeyCode::Backspace));
         assert_eq!(session.phase(), ImePhase::Empty);
@@ -673,6 +890,55 @@ mod tests {
                 assert_eq!(view.hiragana, "にほんご");
             }
             other => panic!("expected explicit ConversionError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn raw_romaji_passed_to_engine_only_when_dp_cost_is_positive() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut session = ImeSession::new(Box::new(RecordingEngine {
+            requests: Arc::clone(&log),
+        }));
+
+        // 1. Clean input (cost == 0.0): raw_romaji MUST be None.
+        type_ascii(&mut session, "nihongo");
+        assert!(!session.view().is_suspicious);
+        session.handle_key(KeyEvent::key(KeyCode::Enter));
+
+        // 2. Typo input (cost > 0.0): raw_romaji MUST be Some("nihongp").
+        type_ascii(&mut session, "nihongp");
+        assert!(session.view().is_suspicious);
+        session.handle_key(KeyEvent::key(KeyCode::Enter));
+
+        let reqs = log.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].reading, "にほんご");
+        assert_eq!(reqs[0].raw_romaji, None);
+        assert_eq!(reqs[0].romaji_cost, 0.0);
+
+        assert_eq!(reqs[1].reading, "にほんご");
+        assert_eq!(reqs[1].raw_romaji.as_deref(), Some("nihongp"));
+        assert!(reqs[1].romaji_cost > 0.0);
+    }
+
+    #[test]
+    fn learning_dictionary_prioritizes_previously_committed_candidate() {
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+
+        // First time: select candidate #2 ("返還") for "henkan" and commit.
+        type_ascii(&mut session, "henkan");
+        session.handle_key(KeyEvent::key(KeyCode::Space));
+        session.handle_key(KeyEvent::key(KeyCode::Space)); // candidate index 1 -> "返還"
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "返還"),
+            other => panic!("expected Commit 返還, got {other:?}"),
+        }
+
+        // Second time: typing "henkan" + Enter immediately prioritizes learned "返還"!
+        type_ascii(&mut session, "henkan");
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "返還"),
+            other => panic!("expected learned Commit 返還, got {other:?}"),
         }
     }
 }

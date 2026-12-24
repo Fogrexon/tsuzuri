@@ -16,14 +16,19 @@ use thiserror::Error;
 use crate::romaji::hiragana_to_katakana;
 
 /// Input to a conversion engine.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConversionRequest {
-    /// Hiragana reading produced deterministically from romaji.
+    /// Hiragana reading produced by the weighted lattice DP.
     pub reading: String,
     /// Optional preceding committed text for contextual conversion.
     pub left_context: String,
     /// Maximum number of candidates to return.
     pub max_candidates: usize,
+    /// Raw romaji input, populated ONLY when the lattice DP cost > 0.0 (SPEC.md §3.4).
+    /// On the clean path (`cost == 0.0`), this is `None` so zero extra prompt work occurs.
+    pub raw_romaji: Option<String>,
+    /// Best romaji DP cost (`0.0` for clean exact input).
+    pub romaji_cost: f32,
 }
 
 impl ConversionRequest {
@@ -32,6 +37,8 @@ impl ConversionRequest {
             reading: reading.into(),
             left_context: String::new(),
             max_candidates: 5,
+            raw_romaji: None,
+            romaji_cost: 0.0,
         }
     }
 }
@@ -345,17 +352,24 @@ impl LocalLlamaEngine {
 
     fn build_request_body(&self, req: &ConversionRequest) -> ChatCompletionsRequest<'_> {
         let max_candidates = req.max_candidates.max(1);
-        let user_prompt = if req.left_context.is_empty() {
-            format!(
-                "読み: {}\n最大候補数: {}",
-                req.reading, max_candidates
-            )
+        let mut user_prompt = if req.left_context.is_empty() {
+            format!("読み: {}\n最大候補数: {}", req.reading, max_candidates)
         } else {
             format!(
                 "直前の文脈: {}\n読み: {}\n最大候補数: {}",
                 req.left_context, req.reading, max_candidates
             )
         };
+
+        // SPEC.md §3.4: Only attach raw romaji & correction hint when DP cost > 0.0.
+        // Clean (cost == 0.0) path avoids extra tokens and keeps normal latency unaffected.
+        if let Some(ref raw) = req.raw_romaji {
+            if !raw.is_empty() && req.romaji_cost > 0.0 {
+                user_prompt.push_str(&format!(
+                    "\n生ローマ字: {raw}\n注意: ひらがなに小さな誤りがあるかもしれない。文脈で直して自然な日本語候補を返してください。"
+                ));
+            }
+        }
 
         let schema = serde_json::json!({
             "type": "object",
@@ -683,6 +697,8 @@ mod tests {
                 reading: "にほんご".into(),
                 left_context: "きょうは".into(),
                 max_candidates: 3,
+                raw_romaji: None,
+                romaji_cost: 0.0,
             })
             .expect("convert via mock server");
 
@@ -692,5 +708,43 @@ mod tests {
         assert_eq!(res.candidates.len(), 2);
         assert_eq!(res.candidates[0].text, "日本語");
         assert_eq!(res.candidates[1].text, "にほんご");
+    }
+
+    #[test]
+    fn prompt_includes_raw_romaji_only_when_suspicious() {
+        let engine = LocalLlamaEngine::new(OpenAiCompatibleConfig {
+            endpoint: "http://127.0.0.1:8080".into(),
+            model: "local-test".into(),
+            api_key: None,
+            timeout_ms: 1000,
+            temperature: 0.0,
+            max_tokens: 64,
+            is_remote: false,
+        })
+        .expect("construct engine");
+
+        // Clean path (cost == 0.0): no raw romaji, no typo hint.
+        let clean_body = engine.build_request_body(&ConversionRequest::new("にほんご"));
+        let clean_user = &clean_body.messages[1].content;
+        assert!(!clean_user.contains("生ローマ字"));
+        assert!(!clean_user.contains("ひらがなに小さな誤りがあるかもしれない"));
+
+        // Suspicious path (cost > 0.0): includes raw romaji and correction instruction,
+        // while keeping the identical json_schema response_format.
+        let typo_body = engine.build_request_body(&ConversionRequest {
+            reading: "にほんご".into(),
+            left_context: String::new(),
+            max_candidates: 3,
+            raw_romaji: Some("nihongp".into()),
+            romaji_cost: 1.0,
+        });
+        let typo_user = &typo_body.messages[1].content;
+        assert!(typo_user.contains("生ローマ字: nihongp"));
+        assert!(typo_user.contains("ひらがなに小さな誤りがあるかもしれない。文脈で直して"));
+        assert_eq!(clean_body.response_format.kind, typo_body.response_format.kind);
+        assert_eq!(
+            clean_body.response_format.json_schema.name,
+            typo_body.response_format.json_schema.name
+        );
     }
 }
