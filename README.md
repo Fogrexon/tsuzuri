@@ -1,0 +1,116 @@
+# Tsuzuri（つづり）
+
+Windows 向けローマ字→直接日本語変換入力ツール（Rust 製）。
+決定論的なローマ字→ひらがな変換と、差し替え可能なかな漢字変換エンジン（ローカル `llama.cpp` サイドカー / OpenAI 互換 API / オフラインダミー）を分離したマルチ crate 構成です（先行実装 `togatoga/karukan` の構成を手本にしています）。
+
+## 構成図
+
+### Crate 構成
+
+```text
+tsuzuri (Cargo workspace)
+├── crates/tsuzuri-core   # OS 非依存コア（Linux で cargo test 可・Windows 依存ゼロ）
+│   ├── romaji.rs         # 決定論的ローマ字→ひらがな変換（モデル不使用）
+│   ├── state.rs          # 入力状態機械 (Empty -> Composing -> Converting)
+│   ├── converter.rs      # ConversionEngine trait + FixedDummyEngine / LocalLlamaEngine
+│   ├── config.rs         # tsuzuri.toml / 環境変数ローダー（既定URL・モデル名なし）
+│   └── frontend.rs       # OS フロントエンド境界 trait (TextOutputSink / InputFrontend)
+├── crates/tsuzuri-win    # Phase 1 最小縦串フロントエンド（#[cfg(windows)] 分離）
+│   ├── win32_hook.rs     # WH_KEYBOARD_LL + SendInput(KEYEVENTF_UNICODE)
+│   └── simulator.rs      # 非 Windows でも縦串検証できる CLI シミュレータ (--sim)
+└── crates/tsuzuri-tsf    # Phase 2 用予約 crate（将来 TSF TIP COM in-proc DLL を実装）
+```
+
+### データフロー
+
+```text
+[物理キー入力]
+      │
+      ▼
+[Frontend: tsuzuri-win (WH_KEYBOARD_LL) / 将来 tsuzuri-tsf (ITfKeyEventSink)]
+      │  OS 非依存 KeyEvent
+      ▼
+[tsuzuri-core::ImeSession]
+      ├── 1. RomajiConverter（決定論的・モデル不使用）
+      │        "nihongo" ──▶ "にほんご"
+      ├── 2. 変換トリガ（Enter / Space / 変換キー）
+      │        ConversionRequest { reading, left_context, max_candidates }
+      ▼
+[ConversionEngine trait]
+      ├── FixedDummyEngine（未設定時フォールバック・オフラインテスト用）
+      └── LocalLlamaEngine（POST /v1/chat/completions + JSON Schema 出力制約）
+            ├── ローカル llama.cpp サイドカー (http://127.0.0.1:...)
+            └── ユーザー設定リモート OpenAI 互換 API（外部送信注意）
+      │
+      ▼  ImeAction::Commit / Updated
+[TextOutputSink]
+      ├── tsuzuri-win : SendInput(KEYEVENTF_UNICODE) で任意アプリへ確定文字列を送信
+      └── tsuzuri-tsf : 将来 ITfComposition / ITfRange::SetText / ITfDisplayAttributeProvider
+```
+
+## 設定方法
+
+Tsuzuri のコード内には **既定のエンドポイント URL・既定のモデル名を一切ハードコードしていません**。
+以下のいずれかで設定してください。
+
+1. `tsuzuri.example.toml` を `tsuzuri.toml` にコピーして編集（または `--config <path>` / `TSUZURI_CONFIG` でパス指定）
+2. 環境変数で指定（設定ファイルより優先）:
+   - `TSUZURI_ENDPOINT`: OpenAI 互換 API のベース URL（例: ローカル `llama.cpp` サイドカーなら `http://127.0.0.1:8080`）
+   - `TSUZURI_MODEL`: エンドポイント側で提供されているモデル名
+   - `TSUZURI_API_KEY`: 認証が必要な場合の Bearer トークン（設定ファイルに直書きせず環境変数推奨。ログには出力しません）
+   - `TSUZURI_TIMEOUT_MS`: HTTP タイムアウト（既定 `5000`）
+   - `TSUZURI_ENTER_BEHAVIOR`: `convert_and_commit`（既定）または `commit_hiragana`
+
+> **未設定時の挙動**: `endpoint` または `model` が未設定の場合、起動ログにその旨を出力し、ネットワーク不要の `FixedDummy` エンジンにフォールバックします。
+>
+> **プライバシーに関する注意（リモート設定時）**: `localhost` / `127.0.0.1` / `::1` 以外のリモート URL を設定した場合、**打鍵内容（入力した読み・直前の文脈）が外部サーバーへ送信されます**。起動時にも警告ログを表示します。外部送信を避けたい場合はローカルの `llama.cpp` サイドカーを使用してください。
+
+## 開発・テスト（Linux）
+
+```bash
+# ワークスペース全体のコンパイルチェック（Windows 依存は #[cfg(windows)] で分離済み）
+cargo check --workspace
+
+# コア crate の単体テスト（ローマ字→ひらがな・状態機械・設定・パーサ）
+cargo test -p tsuzuri-core
+
+# Linux 上で CLI シミュレータを使って縦串動作を確認（FixedDummy）
+cargo run -p tsuzuri-win -- --sim
+```
+
+Windows 向けクロスコンパイルチェック（`x86_64-pc-windows-gnu` ターゲットと `mingw-w64` が導入済みの場合）:
+
+```bash
+cargo check --workspace --target x86_64-pc-windows-gnu
+```
+
+## Windows での試し方
+
+1. Windows 環境（Rust ツールチェーン導入済み）でビルドして起動します。
+   - オフライン最小確認（`FixedDummy` 使用）:
+     ```powershell
+     cargo run -p tsuzuri-win
+     ```
+   - ローカル `llama.cpp` サイドカー（`llama-server` 等を別途起動済み）と接続する場合:
+     ```powershell
+     $env:TSUZURI_ENDPOINT = "http://127.0.0.1:8080"
+     $env:TSUZURI_MODEL = "<llama-serverにロードしたモデル名>"
+     cargo run -p tsuzuri-win
+     ```
+2. メモ帳などの任意アプリにフォーカスを移し、ローマ字を入力します（例: `nihongo` → `Enter` で「日本語」、`tsuzuri` → `Space` で候補選択 → `Enter` で確定）。
+3. キー操作:
+   - `半角/全角` または `Ctrl+Space` または `Alt+\``: 日本語入力 / 直接入力の切替
+   - `Space` / `変換`: 変換開始・次候補へ移動
+   - `↑` / `Shift+Tab`: 前候補へ移動
+   - `Enter`: 変換して確定（`Composing` 時、`Shift+Enter` または `無変換` でひらがなのまま確定）
+   - `Esc`: 変換キャンセル → 入力破棄
+   - コンソールで `Ctrl+C`: フックを解除して終了
+
+## 現状の制限・未実装事項
+
+- **TSF TIP 未実装**: 現在は Phase 1 試作（`WH_KEYBOARD_LL` + `SendInput(KEYEVENTF_UNICODE)`）のみ。`crates/tsuzuri-tsf` は設計と境界の予約 crate のみで、COM in-proc DLL（`ITfTextInputProcessor` / `ITfKeyEventSink` / `ITfDisplayAttributeProvider`）は次フェーズ。
+- **インライン未確定表示・候補ウィンドウ UI 未実装**: 現在の `tsuzuri-win` は未確定文字列（preedit）および候補一覧をコンソール（stderr）に表示するのみで、キャレット追従のポップアップ UI は未実装。
+- **llama.cpp サイドカーの自動起動・死活監視未実装**: `LocalLlamaEngine` は起動済み OpenAI 互換エンドポイントへの HTTP クライアントのみを提供。サイドカープロセスのライフサイクル管理（起動・停止・ヘルスチェック）は未実装。
+- **GBNF 文法ファイルの直接指定**: 現在は OpenAI 互換 `response_format` (`json_schema`) を使用。`llama.cpp` 独自 `grammar` フィールドの併用オプションは未実装。
+- **キーボード配列対応**: `win32_hook.rs` の VK→文字変換は基本的な英数・主要記号の最小実装（JIS 配列固有の記号配置や `ToUnicodeEx` による厳密な配列追従は未実装）。
+- **Windows 実機でのキーフック動作テスト未実施**: 開発機（Linux）上でのビルド・テストおよびクロスチェックまでを実施済み。
