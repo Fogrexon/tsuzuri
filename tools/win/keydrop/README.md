@@ -97,6 +97,8 @@ VSCode・ブラウザも `-WindowTitle` を変えるだけで同じ手順。ブ�
 | `-Target` | `self` | `self`（テスト用エディタ）/ `notepad` / `vscode` / `browser` |
 | `-WindowTitle` | 空 | `self` 以外で必須。`Get-Process` の MainWindowTitle に正規表現で一致させる |
 | `-Engine` | `fixed-dummy` | 記録用ラベル（`fixed-dummy` / `local-llm`）。実際の切替は Tsuzuri 側で行う |
+| `-ToggleIme` | - | 実行前に Ctrl+Space を 1 回送って IME モードを切り替える（Direct の自動化用。注入受理モードが必要） |
+| `-IncludeSpace` | - | コーパスに語間の空白を含める。既定は英小文字のみ 200 文字（空白は Hiragana モードでフックに飲み込まれ、`--sim` の期待値と対応が取れないため） |
 | `-ImeMode` | `hiragana` | `direct`（素通し）/ `hiragana`（変換込み）。妥当性ゲートの期待値が変わる |
 | `-ExpectedFile` | 空 | 期待文字列のファイル。Hiragana モードで変換後の本文と比べるときに使う |
 | `-SendMode` | `vk` | `vk` = 仮想キー＋必要なら Shift（フックが処理する）/ `unicode` = `KEYEVENTF_UNICODE`（`VK_PACKET` で届く） |
@@ -199,5 +201,19 @@ Format-KeyDropDiff -Expected $expected -Actual $actual
 | フック受信数のログ読み取り（増分読み・不一致時 -1） | 増分 200 → 199 の読み取りを確認 |
 | 2026-12-24 実装（`fed575d`）のトレース書式での読み取り: `hook_key` 200 行＋`send_input`＋Enter 行（`run_keys=201`） | 模擬 JSONL 2 反復で増分読み取りが `HookCount=201` / `201`、合否判定 PASS、OFF 相当（keys=0）では 0（実機の送出は未実施） |
 
-**Windows 実機での入力試験は未実施。** 上の記録は判定ロジックと書式の検証であって、
-Tsuzuri の取りこぼし試験の結果ではない。
+## 9. Windows 実機での結果（2026-12-24）
+
+GitHub Actions `windows-latest`（対話デスクトップ session 2、`pwsh -STA`）で実行した。
+詳細は `docs/TESTS.md` 4.1、実行は `.github/workflows/windows-acceptance.yml`（run 51506741682、commit d7ded2c）。
+
+| 条件 | 本数 | 結果 |
+|---|---|---|
+| Direct + FixedDummy | 25/50/100 文字/秒 × 10 | PASS 30/30。欠け 0・余剰 0・入れ替わり 0、`HookCount=201`・`Accepted=402` |
+| Hiragana + FixedDummy（期待値 `--sim`、111 文字） | 同上 | PASS 30/30。同上 |
+| Hiragana + OpenAI 互換スタブ（200ms 遅延） | 同上 | PASS 30/30。同上 |
+| 注入受理 OFF（ゲートのみ） | 1 | 想定どおり exit 2（測定不能） |
+
+Direct モードの確定 Enter は複数行 TextBox に改行（`\r\n`）を残すため、`-ImeMode direct` かつ
+`-CommitKey enter` のときは受信文字列の末尾 CR/LF を差分から除く。
+1 つ前の run（51503297005）では Hiragana 100 文字/秒の 1 本が実測 42.1 文字/秒に落ちた（欠け 0）が、
+今回の run は 99.4–100.2 に収まり再現しなかった（ランナー負荷でぶれる。毎回 `ActualRate` を記録する）。

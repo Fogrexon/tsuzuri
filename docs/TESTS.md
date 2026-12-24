@@ -5,8 +5,10 @@
 仕様の正本は `docs/SPEC.md`。本書は SPEC 第5章の合格条件を**Windows 実機で確かめるための手順と合否基準**を定める。
 文言が衝突した場合は SPEC を優先し、本書を直す。
 
-> **実施状況（重要）**: この開発機は Linux。**本計画の実機項目はすべて未実施**。
-> 実施済みなのは計測ハーネスの差分判定ロジック単体（後述 4 章）だけ。
+> **実施状況（2026-12-24 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
+> T-01〜T-08 を実施した。結果は 4.1 章。受入テスト 67 項目中 PASS 66 / FAIL 0 / SKIP 1（VSCode がランナーに無い）。
+> T-07 は Direct / Hiragana / Hiragana+LLM スタブ / 負の対照の全 91 本が PASS、欠け 0。
+> 残りは「未実施・残る制約」を 4.1 末尾に列挙。
 
 ---
 
@@ -20,8 +22,10 @@
 | 入力経路 | `WH_KEYBOARD_LL` フック → ローマ字→ひらがな DP → 変換 → `SendInput(KEYEVENTF_UNICODE)` |
 | 記録 | 各試験の生ログ（JSONL）と判定サマリ（CSV）。スクリーンショットは失敗時のみ |
 
-CI（`windows-latest`）は「対話デスクトップがあるか」「画面ロックでフックが止まらないか」の確認が先。
-これが通らない場合、CI は**ビルド＋単体試験＋ハーネス自己試験まで**とし、入力系は実機（手元の Windows）で回す。
+CI（`windows-latest`）でも実機試験を回せることを確認済み（2026-12-24）: ランナーは対話デスクトップ
+session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput`・WinForms エディタ・
+メモ帳・Edge が動作した。ハーネスは PowerShell 7（`pwsh -STA`）で実行し、スクリプトは UTF-8 BOM 付きで保存する
+（Windows PowerShell 5.1 の BOM なし UTF-8 は文字化けする）。
 
 ---
 
@@ -233,22 +237,96 @@ powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 
 
 ## 3. 自動化
 
-計測ハーネスは `tools/win/keydrop/`。
+計測ハーネスは `tools/win/keydrop/`、受入テストは `tools/win/acceptance/`。
 
 | ファイル | 役割 |
 |---|---|
-| `KeyDrop.Diff.psm1` | 文字列生成・差分判定・合否判定（Windows 非依存。Linux の pwsh でも動く） |
-| `Invoke-KeyDropTest.ps1` | `SendInput` 送出、テスト用エディタ、マトリクス実行、レポート出力 |
-| `README.md` | 実行手順、手動で再現する手順、ログ突合表 |
+| `tools/win/keydrop/KeyDrop.Diff.psm1` | 文字列生成・差分判定・合否判定（Windows 非依存。Linux の pwsh でも動く） |
+| `tools/win/keydrop/Invoke-KeyDropTest.ps1` | `SendInput` 送出、テスト用エディタ、マトリクス実行、レポート出力（T-07） |
+| `tools/win/keydrop/README.md` | ハーネスの引数・手順・ログ突合表 |
+| `tools/win/acceptance/Invoke-TsuzuriAcceptance.ps1` | T-01〜T-06・T-08 の自動実行（エディタ／メモ帳／Edge、stderr の候補・RAW・`[? cost=]` を検証） |
+| `tools/win/acceptance/Invoke-T07KeyDrop.ps1` | T-07 のオーケストレータ（IME 起動・停止、`--sim` で期待値生成、direct/hiragana/off-check、スタブ起動） |
+| `tools/win/acceptance/stub_openai_server.py` | T-07 の LLM 変換待ち条件用 OpenAI 互換スタブ（遅延 ms 指定、読みをそのまま返す） |
+| `tools/win/acceptance/README.md` | 受入テストの実行手順 |
 
-CI 雛形は `.github/workflows/keydrop.yml`（`workflow_dispatch` のみ、**未実行**）。
-ハーネスの自己試験までを回す。アプリ本体を要する項目は実行しない。
+CI ワークフロー `.github/workflows/windows-acceptance.yml`（`workflow_dispatch`）で上記をすべて実行する
+（2026-12-24 実行・全 step 成功）。`keydrop.yml` は初期のハーネス自己試験用雛形（未使用）。
+T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。空白は Hiragana モードでフックに飲み込まれ、
+期待文字列と対応が取れないため（空白を含めるなら `-IncludeSpace`）。Direct モードでは確定 Enter が
+複数行エディタに改行を残すので、ハーネスは末尾の CR/LF を差分から除く（`-TrimTrailingNewline` は自動）。
 
 ---
 
 ## 4. 実施記録
 
-### 4.1 実施済み
+### 4.1 Windows 実機（windows-latest）での結果 — 2026-12-24
+
+- 実行: GitHub Actions `windows-latest`、workflow `windows-acceptance`（workflow_dispatch）
+- 実行 commit: `d7ded2cb4daa8a73573a137fc988a7fd4f4babec`
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51506741682
+- 生ログ: 上記 run の artifact `windows-acceptance-results`（`results/t07-direct`・`t07-hiragana`・`t07-hiragana-llm`・`t07-off-check`・`acceptance`）
+- 環境: `runnervm8z2it\runneradmin` / 対話デスクトップ session 2（console Active） / interactive=True / 画面 1024x768 /
+  PowerShell 7.6.11（`pwsh -STA`） / Rust 1.100.1 / 学習辞書 OFF（`TSUZURI_LEARNING_ENABLED=false`）。
+  メモ帳あり、Edge あり、VSCode（`code`）なし。
+- 再現: Actions → windows-acceptance → Run workflow（main）。ローカル Windows では 5 章のスクリプトを
+  `pwsh -NoProfile -STA -File ...` で実行（`tools/win/acceptance/README.md`）。
+
+#### 4.1.1 合否サマリ
+
+受入テスト: **67 項目中 PASS 66 / FAIL 0 / SKIP 1（T-05 VSCode）**。
+
+| ID | 合否 | 実測の要点 |
+|---|---|---|
+| T-01 | PASS | 起動・常駐、フックが注入を受理（trace 1,322 バイト）。二重起動は 2 つ目が終了（`HasExited=True`）。終了後は `abc` がそのまま出る（フック解除） |
+| T-02 | PASS 20/20 | `niho…` 等 20 例すべて期待のひらがな（Shift+Enter のひらがな確定）。未知の並び `qzxjv` →「ああん」で非空 |
+| T-03 | PASS 11/11 | 変換候補 3 つ（日本語／にほんご／ニホンゴ）、Tab の前進・巡回、↓↑ の前進後退、↑ の先頭→末尾巡回。構成中も 3 候補を Tab/Shift+Tab で巡回。選択候補の確定一致 |
+| T-04 | PASS 5/5 | 変換中 Esc → `RAW` で生ローマ字 → Enter で「nihongo」確定。Esc 2 回で破棄され変換後が残らない。Backspace で Composing へ戻り、Enter で再変換（日本語） |
+| T-05 | PASS 3/4 | テスト用エディタ・メモ帳・Edge で「nihongo」+ Enter →「日本語」。VSCode はランナーに `code` が無く **SKIP（未実施）** |
+| T-06 | PASS 14/14 | 異綴り si/ti/tu/hu/zi、n/m shimbun、重複 nihhongo、置換 nihongp、転置系 arigatpu/watasih/nhiongo/nihogno の 12 例で `[? cost=…]`（疑わしい）表示と期待ひらがな。sim でも shimbun で `PREEDIT[?]` |
+| T-07 | PASS（下記 4.1.2） | 4 条件・計 91 本すべて PASS。200 文字 × 3 速度 × 10 反復の 120 本で**欠け 0・余剰 0・順序入れ替わり 0** |
+| T-08 | PASS 6/6 | Hiragana 中は素打鍵がアプリに出ない（Box 空）→ Ctrl+Space で Direct → `eisu` がそのまま出る → 戻して「eisu日本語」。未確定「か」ありで切替 →「か」確定 → Direct で「かabc」→ 戻して「かabc日本語」 |
+
+#### 4.1.2 T-07（キー取りこぼし）詳細
+
+| 条件 | 本数 | 合否 | 欠け/余剰/入替 | フック受信 | SendInput 受理 | 期待／受信文字数 |
+|---|---|---|---|---|---|---|
+| Direct + FixedDummy | 25/50/100 文字/秒 × 10 | PASS 30/30 | 各本 0/0/0 | 各本 201 | 各本 402 | 200 / 200 |
+| Hiragana + FixedDummy（期待値は `--sim` が生成） | 同上 | PASS 30/30 | 各本 0/0/0 | 各本 201 | 各本 402 | 111 / 111 |
+| Hiragana + OpenAI 互換スタブ（200ms 遅延、`local-llm` 経路） | 同上 | PASS 30/30 | 各本 0/0/0 | 各本 201 | 各本 402 | 111 / 111 |
+| 負の対照: 注入受理 OFF（ゲートのみ） | 1 | PASS（ゲートが exit 2・「測定不能: 素のローマ字がそのまま出ている」） | — | — | — | — |
+
+- 実測速度（送信 200 文字区間）: Direct 25.1 / 50.0–50.2 / 99.4–100.5、Hiragana 25.0–25.1 / 50.0–50.2 / 99.4–100.2、
+  スタブ LLM 24.4–24.5 / 47.5–47.7 / 90.1–91.0 文字/秒。最大間隔は Direct 31–62ms、Hiragana 27–108ms、スタブ LLM 28–69ms。
+- スタブは 32 リクエスト（30 本 + ゲート 1 + sim 1）を処理、エラーなし。
+- **再現性の注意**: 1 つ前の run（51503297005）の Hiragana 100 文字/秒は 10 本中 1 本が実測 42.1 文字/秒に落ちた
+  （欠けは 0）。同じ条件の今回（51506741682）は 99.4–100.2 に収まり再現しなかった。ランナーの負荷で
+  実測速度がぶれるため、毎回 `ActualRate` を記録し、目標 −20% を下回った本は「その速度では測れていない」として扱う（2.7）。
+- **`local-llm` は実モデルではない**。CI に llama.cpp サイドカーとモデルが無いため、OpenAI 互換スタブ
+  （200ms 遅延、読みをひらがなに戻してそのまま候補として返す）で「変換エンジン呼び出しを挟んだときの
+  取りこぼし・同期」だけを確認した。実モデルの品質・速度は未実施（入力調査・入力実装の領域）。
+
+#### 4.1.3 実機で見つけて直した不具合
+
+1. **確定（Enter）で RefCell パニック**（commit `f445f1d`、`crates/tsuzuri-win/src/win32_hook.rs:332`）
+   - 症状: 確定の `SendInput` が同じスレッドのフックへ再入し `RefCell already borrowed` → `panic in a function that cannot unwind` でプロセス abort。trace は Enter 直前の 10 行で途切れる。
+   - 修正: `84de905`（署名付き自己送出は `HOOK_STATE` を触らず `CallNextHookEx` を通す。借用は `try_borrow`）。修正後の再実行で T-07 Hiragana と受入テストが通った。
+2. **二重起動を防いでいない**（T-01）
+   - 症状: 1 つ目の起動中に 2 つ目を起動すると、2 つ目も生存しフックを二重登録する。
+   - 修正: `edd0639`（Win32 名前付きミューテックスで単一インスタンス化。`--sim` は除外）。修正後の再実行で T-01 PASS。
+3. テスト側の不備（実装の不具合ではない）
+   - Direct モードの確定 Enter が複数行 TextBox に `\r\n` を残し「余剰 2」と判定 → ハーネスで末尾改行を除去（`18d0313`）。
+   - T-03 候補表示の正規表現が非選択候補の `]` を要求していた → リテラル判定に修正（`e05c7f6`）。
+   - T-04「Esc 2 回後の Enter は何も出さない」が、空になった後の Enter 素通し（改行）を誤判定 → 破棄直後の空欄と変換後非混入を判定（`e05c7f6`）。
+
+#### 4.1.4 未実施・残る制約
+
+- **VSCode**: ランナーに `code` が無く未実施（テスト用エディタ・メモ帳・Edge で確認）。
+- **実モデル（llama.cpp サイドカー）での T-07**: 未実施（OpenAI 互換スタブで代用）。
+- **T-07 バースト（間隔 0）**: 合否対象外の補助条件。今回未実施。
+- 管理者権限の対象ウィンドウ、Windows IME オン状態、画面ロック中: 未実施（2.9 の対象外）。
+- 実行環境は Windows Server 系ランナー（`windows-latest`）の 1024x768 デスクトップ。Windows 11 デスクトップそのもの・Win11 版 Notepad では未確認。
+
+### 4.2 Linux 上の自己試験（2026-12-24）
 
 2026-12-24 / Linux（Debian 13）+ PowerShell 7.4.6（使い捨て Pod `dsh-pscheck-1798072309` 内で実行、終了後に削除）。
 **ここで測ったのは判定ロジックであって、Tsuzuri の取りこぼし試験そのものではない。**
@@ -258,31 +336,14 @@ CI 雛形は `.github/workflows/keydrop.yml`（`workflow_dispatch` のみ、**�
 | 差分判定の自己試験 14 項目（文字列生成・同一・1 文字欠け・重複・隣接転置・末尾切り詰め・空・合否判定・差分表示） | 14/14 PASS |
 | ランダム変異 401 ケースと独立実装（Python）の突合（欠け/重複/転置/置換/切り詰め/先頭欠落を 0〜3 個合成） | 不一致 0 |
 | エラー切り分け用の文字列生成（`-Seed` 固定で 200 文字・再現可能） | 同一 seed で同一文字列を確認 |
-| `SendInput` 用の C# 構造体（`INPUT` 40 バイト・`KEYEVENTF_UNICODE` のフラグと `wScan`） | コンパイルと値の生成を確認（DllImport の実行は未実施） |
+| `SendInput` 用の C# 構造体（`INPUT` 40 バイト・`KEYEVENTF_UNICODE` のフラグと `wScan`） | コンパイルと値の生成を確認 |
 | `-DryRun` の計画出力（25/50/100/burst × 反復） | 間隔・本数が想定どおり |
 | フック受信数のログ読み取り（増分だけを読む・見つからない場合 -1） | 200 → 199 の増分読み取りを確認 |
+| 模擬 JSONL（`hook_key` 200 行＋`send_input`＋Enter 行）の読み取り | `HookCount=201` / 2 反復・OFF 相当 0 を確認 |
+| スタブ OpenAI サーバ（`stub_openai_server.py`） | `py_compile`、`/v1/models` 200、`/v1/chat/completions` が 50ms 遅延で `{"candidates":["にほんご"]}` を返すことを確認 |
+| 全 PS スクリプトの構文検査（AST） | 4 ファイル OK |
 
-実装との突合結果（2026-12-24、commit `fed575d` 時点）:
-
-- 通常起動ではフックが `LLKHF_INJECTED` を捨てるため、`SendInput` の打鍵は Tsuzuri を通らない。
-  → `--test-accept-injected` で受理されるようになった（2.8.1）。既定 OFF。
-- 自己送出は `dwExtraInfo = 0x5453_5A52` で常に自己除外。ハーネスの入力は `dwExtraInfo = 0` で受理。
-- `KEYEVENTF_UNICODE` の注入は `vkCode = VK_PACKET (0xE7)` で届き `translate_vk` の対象外。
-  → 試験は `-SendMode vk` で送る。
-- 変換結果は `Enter` で確定してアプリへ出る（`enter_behavior` 設定に依存）。
-- トレースの `run_keys` は Enter 行で 201（200 文字＋Enter）を書いた後に 0 リセット。
-  ハーネスの `-HookPattern 'hook received keys=(\d+)'` と期待値 201 に一致する。
-- モード切替は `Ctrl+Space` / 半角全角キー。Direct では全キーが `PassThrough` になり、
-  **Direct モードなら文字列の完全一致で取りこぼしを判定できる**。
-
-実機（Windows）の試験は **未実施**。未実施の内訳:
-
-- T-01〜T-08 のすべて（Windows 実機が必要）
-- `SendInput` の実送出、フォアグラウンド化、クリップボード読み戻し、テスト用エディタの表示
-- `.github/workflows/keydrop.yml` は**一度も実行していない**（`windows-latest` に対話デスクトップがあるかも未検証）
-
-
-### 4.2 記録の書式（1 行 1 本）
+### 4.3 記録の書式（1 行 1 本）
 
 ```
 日時 / 条件ID / アプリ / エンジン / 速度 / 反復 / 送信文字 / 受理 / フック受信 / 受信文字 / 欠け / 余剰 / 入れ替わり / 判定 / ログ
