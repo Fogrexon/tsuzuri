@@ -1,0 +1,16 @@
+[package]
+name = "tsuzuri-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Windows low-level keyboard hook + SendInput vertical-slice frontend for Tsuzuri"
+
+[dependencies]
+tsuzuri-core.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

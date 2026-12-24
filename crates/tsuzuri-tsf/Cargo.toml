@@ -1,0 +1,11 @@
+[package]
+name = "tsuzuri-tsf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Reserved crate for future Windows Text Services Framework (TSF) TIP COM in-proc DLL frontend"
+
+[dependencies]
+tsuzuri-core.workspace = true
