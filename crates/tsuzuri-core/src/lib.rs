@@ -19,8 +19,11 @@ pub use config::{
     EnterBehavior, InputConfig, LearningConfig, TsuzuriConfig,
 };
 pub use converter::{
-    ConversionCandidate, ConversionEngine, ConversionError, ConversionRequest, ConversionResult,
-    FixedDummyEngine, LocalLlamaEngine, OpenAiCompatibleConfig,
+    build_jinen_zenz_prompt, normalize_completions_url, normalize_endpoint_url,
+    parse_jinen_zenz_output, ConversionCandidate, ConversionEngine, ConversionError,
+    ConversionRequest, ConversionResult, FixedDummyEngine, LocalLlamaEngine,
+    OpenAiCompatibleConfig, PromptFormat, JINEN_ZENZ_CONTEXT_TAG, JINEN_ZENZ_INPUT_TAG,
+    JINEN_ZENZ_OUTPUT_TAG,
 };
 pub use frontend::{dispatch_key_event, FrontendError, InputFrontend, TextOutputSink};
 pub use learning::{default_learning_dict_path, LearnedEntry, LearningDictionary};

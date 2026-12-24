@@ -16,7 +16,7 @@ use thiserror::Error;
 use tracing::{info, warn};
 
 use crate::converter::{
-    ConversionEngine, FixedDummyEngine, LocalLlamaEngine, OpenAiCompatibleConfig,
+    ConversionEngine, FixedDummyEngine, LocalLlamaEngine, OpenAiCompatibleConfig, PromptFormat,
 };
 use crate::learning::{default_learning_dict_path, LearningDictionary};
 
@@ -85,6 +85,7 @@ pub struct EngineConfig {
     pub timeout_ms: u64,
     pub temperature: f32,
     pub max_tokens: u32,
+    pub prompt_format: PromptFormat,
 }
 
 impl Default for EngineConfig {
@@ -96,6 +97,7 @@ impl Default for EngineConfig {
             timeout_ms: 5000,
             temperature: 0.0,
             max_tokens: 128,
+            prompt_format: PromptFormat::Chat,
         }
     }
 }
@@ -109,6 +111,7 @@ impl fmt::Debug for EngineConfig {
             .field("timeout_ms", &self.timeout_ms)
             .field("temperature", &self.temperature)
             .field("max_tokens", &self.max_tokens)
+            .field("prompt_format", &self.prompt_format)
             .finish()
     }
 }
@@ -224,6 +227,15 @@ impl TsuzuriConfig {
                 self.engine.max_tokens = parsed;
             }
         }
+        if let Ok(v) = env::var("TSUZURI_PROMPT_FORMAT") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "chat" => self.engine.prompt_format = PromptFormat::Chat,
+                "jinen_zenz" | "jinen" | "zenz" => {
+                    self.engine.prompt_format = PromptFormat::JinenZenz
+                }
+                _ => {}
+            }
+        }
         if let Ok(v) = env::var("TSUZURI_ENTER_BEHAVIOR") {
             match v.trim().to_ascii_lowercase().as_str() {
                 "convert_and_commit" => self.input.enter_behavior = EnterBehavior::ConvertAndCommit,
@@ -316,6 +328,7 @@ pub fn build_engine(cfg: &TsuzuriConfig) -> Box<dyn ConversionEngine> {
                 temperature: cfg.engine.temperature,
                 max_tokens: cfg.engine.max_tokens,
                 is_remote: remote,
+                prompt_format: cfg.engine.prompt_format,
             };
 
             match LocalLlamaEngine::new(engine_cfg) {
@@ -396,12 +409,14 @@ mod tests {
             [engine]
             endpoint = "http://127.0.0.1:8080"
             model = "local-gguf"
+            prompt_format = "jinen_zenz"
             [input]
             enter_behavior = "commit_hiragana"
             max_candidates = 3
             "#,
         )
         .expect("parse local toml");
+        assert_eq!(local_cfg.engine.prompt_format, PromptFormat::JinenZenz);
         assert_eq!(local_cfg.input.enter_behavior, EnterBehavior::CommitHiragana);
         assert_eq!(local_cfg.input.max_candidates, 3);
         let local_engine = build_engine(&local_cfg);

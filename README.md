@@ -33,16 +33,16 @@ tsuzuri (Cargo workspace)
       │  OS 非依存 KeyEvent
       ▼
 [tsuzuri-core::ImeSession]
-      ├── 1. RomajiConverter（決定論的・モデル不使用）
-      │        "nihongo" ──▶ "にほんご"
+      ├── 1. RomajiLattice（重み付き格子 DP・モデル不使用）
+      │        "nihongo" ──▶ "にほんご"（3候補 + suspicious 判定）
       ├── 2. 変換トリガ（Enter / Space / 変換キー）
-      │        ConversionRequest { reading, left_context, max_candidates }
+      │        ConversionRequest { reading, left_context, max_candidates, raw_romaji? }
       ▼
 [ConversionEngine trait]
       ├── FixedDummyEngine（未設定時フォールバック・オフラインテスト用）
-      └── LocalLlamaEngine（POST /v1/chat/completions + JSON Schema 出力制約）
-            ├── ローカル llama.cpp サイドカー (http://127.0.0.1:...)
-            └── ユーザー設定リモート OpenAI 互換 API（外部送信注意）
+      └── LocalLlamaEngine（ひらがな読みを決定論的にカタカナ化してからモデルへ送信）
+            ├── prompt_format = "chat"       : POST /v1/chat/completions + JSON Schema（既定）
+            └── prompt_format = "jinen_zenz" : POST /v1/completions (\uEE02<文脈>\uEE00<カタカナ>\uEE01)
       │
       ▼  ImeAction::Commit / Updated
 [TextOutputSink]
@@ -59,6 +59,7 @@ Tsuzuri のコード内には **既定のエンドポイント URL・既定の�
 2. 環境変数で指定（設定ファイルより優先）:
    - `TSUZURI_ENDPOINT`: OpenAI 互換 API のベース URL（例: ローカル `llama.cpp` サイドカーなら `http://127.0.0.1:8080`）
    - `TSUZURI_MODEL`: エンドポイント側で提供されているモデル名
+   - `TSUZURI_PROMPT_FORMAT`: `chat`（既定・OpenAI 互換 `/v1/chat/completions`）または `jinen_zenz`（karukan / jinen-v2 / zenz-v3.2 互換 `/v1/completions` 特殊トークン形式）
    - `TSUZURI_API_KEY`: 認証が必要な場合の Bearer トークン（設定ファイルに直書きせず環境変数推奨。ログには出力しません）
    - `TSUZURI_TIMEOUT_MS`: HTTP タイムアウト（既定 `5000`）
    - `TSUZURI_ENTER_BEHAVIOR`: `convert_and_commit`（既定）または `commit_hiragana`
@@ -99,8 +100,11 @@ cargo check --workspace --target x86_64-pc-windows-gnu
      ```powershell
      $env:TSUZURI_ENDPOINT = "http://127.0.0.1:8080"
      $env:TSUZURI_MODEL = "<llama-serverにロードしたモデル名>"
+     # jinen-v2-small / zenz-v3.2-small 等の特殊トークンモデルを使う場合は以下を指定:
+     $env:TSUZURI_PROMPT_FORMAT = "jinen_zenz"
      cargo run -p tsuzuri-win
      ```
+     （注: `jinen-v2-small`・`zenz-v3.2-small` は **CC-BY-SA-4.0** ライセンスです。配布時は表示・継承条件に従ってください。）
 2. メモ帳などの任意アプリにフォーカスを移し、ローマ字を入力します（例: `nihongo` → `Enter` で「日本語」、`tsuzuri` → `Space` で候補選択 → `Enter` で確定）。
 3. キー操作:
    - `半角/全角` または `Ctrl+Space` または `Alt+\``: 日本語入力 / 直接入力の切替

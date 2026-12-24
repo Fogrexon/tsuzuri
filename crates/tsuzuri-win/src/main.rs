@@ -50,6 +50,7 @@ fn main() -> ExitCode {
                      ENVIRONMENT:\n\
                        TSUZURI_ENDPOINT        OpenAI-compatible base URL (no built-in default)\n\
                        TSUZURI_MODEL           Model ID served by the endpoint (no built-in default)\n\
+                       TSUZURI_PROMPT_FORMAT   chat | jinen_zenz (default: chat)\n\
                        TSUZURI_API_KEY         Optional Bearer token (never logged)\n\
                        TSUZURI_ENTER_BEHAVIOR  convert_and_commit | commit_hiragana\n\
                        TSUZURI_LEARNING_ENABLED true | false (default: true)\n\
