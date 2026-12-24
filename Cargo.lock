@@ -673,6 +673,7 @@ dependencies = [
 name = "tsuzuri-win"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tracing",
  "tracing-subscriber",
  "tsuzuri-core",

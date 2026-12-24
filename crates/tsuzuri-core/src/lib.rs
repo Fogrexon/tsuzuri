@@ -16,7 +16,7 @@ pub mod state;
 
 pub use config::{
     build_engine, build_learning_dictionary, is_remote_endpoint, ConfigError, EngineConfig,
-    EnterBehavior, InputConfig, LearningConfig, TsuzuriConfig,
+    EnterBehavior, InputConfig, LearningConfig, TestHookConfig, TsuzuriConfig,
 };
 pub use converter::{
     build_jinen_zenz_prompt, normalize_completions_url, normalize_endpoint_url,

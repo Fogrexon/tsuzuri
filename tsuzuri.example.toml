@@ -50,3 +50,14 @@ enabled = true
 
 # 学習辞書の保存先パス（未指定時は OS のユーザーデータディレクトリ配下 learning.json）
 # path = ""
+
+[test]
+# [試験専用・既定 false] 外部ハーネス等からの LLKHF_INJECTED キー入力をフックで受理する
+# （Tsuzuri 自身の SendInput は dwExtraInfo 署名 0x54535a52 により常に除外）
+accept_injected = false
+
+# [試験専用・既定 false] キー連番・SendInput 受理数の JSONL トレースを出力する
+trace_enabled = false
+
+# トレース出力先ファイル（未指定時は stderr、指定時は trace_enabled=true と同等）
+# trace_log_path = "tsuzuri-trace.jsonl"

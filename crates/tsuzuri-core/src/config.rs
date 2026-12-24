@@ -54,6 +54,19 @@ pub struct TsuzuriConfig {
     pub engine: EngineConfig,
     pub input: InputConfig,
     pub learning: LearningConfig,
+    pub test: TestHookConfig,
+}
+
+/// Test-only Windows hook configuration (all disabled by default).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct TestHookConfig {
+    /// Accept external `LLKHF_INJECTED` keystrokes (self-emitted `SendInput` is still excluded).
+    pub accept_injected: bool,
+    /// Enable JSONL key sequence and `SendInput` trace output.
+    pub trace_enabled: bool,
+    /// Optional path for the JSONL trace log (defaults to stderr when `trace_enabled = true`).
+    pub trace_log_path: Option<PathBuf>,
 }
 
 /// Learning dictionary configuration (SPEC.md §3.5).
@@ -256,6 +269,27 @@ impl TsuzuriConfig {
                 self.learning.path = Some(PathBuf::from(trimmed));
             }
         }
+        if let Ok(v) = env::var("TSUZURI_TEST_ACCEPT_INJECTED") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => self.test.accept_injected = true,
+                "0" | "false" | "no" | "off" => self.test.accept_injected = false,
+                _ => {}
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_TEST_TRACE") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => self.test.trace_enabled = true,
+                "0" | "false" | "no" | "off" => self.test.trace_enabled = false,
+                _ => {}
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_TEST_TRACE_LOG") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.test.trace_log_path = Some(PathBuf::from(trimmed));
+                self.test.trace_enabled = true;
+            }
+        }
     }
 }
 
@@ -388,6 +422,9 @@ mod tests {
         let cfg = TsuzuriConfig::default();
         assert!(cfg.engine.endpoint.is_none());
         assert!(cfg.engine.model.is_none());
+        assert!(!cfg.test.accept_injected);
+        assert!(!cfg.test.trace_enabled);
+        assert!(cfg.test.trace_log_path.is_none());
         let engine = build_engine(&cfg);
         assert_eq!(engine.name(), "FixedDummy");
         assert!(!engine.is_remote());

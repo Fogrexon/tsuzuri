@@ -114,6 +114,23 @@ cargo check --workspace --target x86_64-pc-windows-gnu
    - `Esc`: 確定取消・生ローマ字へ戻す（もう一度 `Esc` で入力破棄）
    - コンソールで `Ctrl+C`: フックを解除して終了
 
+### 高速入力取りこぼし試験（T-07）向け試験用フックモード（既定 OFF）
+
+通常起動時は安全のため `LLKHF_INJECTED` の注入入力をすべて無視します。
+`tools/win/keydrop/Invoke-KeyDropTest.ps1` で自動試験を行う場合のみ、以下の試験フラグを指定してください（Tsuzuri 自身が出す `SendInput` は `dwExtraInfo = 0x54535a52` で署名され常に自己除外されます）。
+
+```powershell
+# Tsuzuri を注入受理＋JSONLトレース有効で起動
+cargo run -p tsuzuri-win -- --test-accept-injected --test-trace-log .\tsuzuri-trace.jsonl
+
+# 別ターミナルから keydrop ハーネスを実行（-SendMode vk で仮想キー送信）
+powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 `
+    -Target self -SendMode vk -Rates 25,50,100 -Repeat 10 `
+    -AppLog .\tsuzuri-trace.jsonl -HookPattern 'hook received keys=(\d+)'
+```
+
+環境変数 `TSUZURI_TEST_ACCEPT_INJECTED=1` / `TSUZURI_TEST_TRACE=1` / `TSUZURI_TEST_TRACE_LOG=<path>`、または `tsuzuri.toml` の `[test]` セクションでも指定できます。
+
 ## 現状の制限・未実装事項
 
 - **TSF TIP 未実装**: 現在は Phase 1 試作（`WH_KEYBOARD_LL` + `SendInput(KEYEVENTF_UNICODE)`）のみ。`crates/tsuzuri-tsf` は設計と境界の予約 crate のみで、COM in-proc DLL（`ITfTextInputProcessor` / `ITfKeyEventSink` / `ITfDisplayAttributeProvider`）は次フェーズ。

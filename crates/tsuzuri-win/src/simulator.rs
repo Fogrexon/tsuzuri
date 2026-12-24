@@ -80,7 +80,12 @@ impl InputFrontend for SimulatorFrontend {
                 break;
             }
             for ch in trimmed.chars() {
-                let _ = dispatch_key_event(session, &mut sink, KeyEvent::char(ch))?;
+                let ev = if ch == ' ' {
+                    KeyEvent::key(KeyCode::Space)
+                } else {
+                    KeyEvent::char(ch)
+                };
+                let _ = dispatch_key_event(session, &mut sink, ev)?;
             }
             let _ = dispatch_key_event(session, &mut sink, KeyEvent::key(KeyCode::Enter))?;
             let _ = stdout.flush();

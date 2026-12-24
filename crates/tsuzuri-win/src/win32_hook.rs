@@ -5,12 +5,23 @@
 //! any Windows application). It implements `tsuzuri_core::TextOutputSink` and
 //! `tsuzuri_core::InputFrontend` so that the core session can later be moved
 //! into `tsuzuri-tsf` (COM in-proc DLL) without changing `tsuzuri-core`.
+//!
+//! Self-injection protection (SPEC §5.3 / TESTS.md §2.8):
+//! - Every `SendInput` event emitted by Tsuzuri is stamped with
+//!   `dwExtraInfo = TSUZURI_SENDINPUT_SIGNATURE` (`0x5453_5A52`).
+//! - By default (`HookOptions::accept_injected == false`), all `LLKHF_INJECTED`
+//!   events are ignored.
+//! - When test-only `--test-accept-injected` / `TSUZURI_TEST_ACCEPT_INJECTED=1`
+//!   is enabled, unsigned external injected events (such as `Invoke-KeyDropTest.ps1`)
+//!   are accepted, while Tsuzuri's own signature-stamped events remain unconditionally
+//!   excluded to prevent feedback loops.
 
 use std::cell::RefCell;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 use tsuzuri_core::{
     dispatch_key_event, CompositionView, FrontendError, ImeMode, ImePhase, ImeSession,
     InputFrontend, KeyCode, KeyEvent, Modifiers, TextOutputSink,
@@ -30,18 +41,34 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN,
 };
 
+use crate::hook_policy::{
+    evaluate_hook_event, HookOptions, HookTraceRecorder, SendInputStats,
+    TSUZURI_SENDINPUT_SIGNATURE,
+};
+
+type SharedTrace = Rc<RefCell<Option<HookTraceRecorder>>>;
+
 /// `TextOutputSink` backed by Win32 `SendInput(KEYEVENTF_UNICODE)` + stderr preedit preview.
-pub struct Win32SendInputSink;
+pub struct Win32SendInputSink {
+    trace: SharedTrace,
+}
 
 impl Win32SendInputSink {
     pub fn new() -> Self {
-        Self
+        Self {
+            trace: Rc::new(RefCell::new(None)),
+        }
     }
 
-    fn send_unicode_str(&self, text: &str) -> Result<(), FrontendError> {
+    fn with_trace(trace: SharedTrace) -> Self {
+        Self { trace }
+    }
+
+    fn send_unicode_str(&self, text: &str) -> Result<SendInputStats, FrontendError> {
+        let unicode_chars = text.chars().count();
         let mut inputs: Vec<INPUT> = Vec::with_capacity(text.len() * 2);
         for unit in text.encode_utf16() {
-            // Key down
+            // Key down — stamped with TSUZURI_SENDINPUT_SIGNATURE for unconditional self-exclusion.
             inputs.push(INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
@@ -50,11 +77,11 @@ impl Win32SendInputSink {
                         wScan: unit,
                         dwFlags: KEYEVENTF_UNICODE,
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: TSUZURI_SENDINPUT_SIGNATURE,
                     },
                 },
             });
-            // Key up
+            // Key up — stamped with TSUZURI_SENDINPUT_SIGNATURE.
             inputs.push(INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
@@ -63,30 +90,38 @@ impl Win32SendInputSink {
                         wScan: unit,
                         dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: TSUZURI_SENDINPUT_SIGNATURE,
                     },
                 },
             });
         }
 
         if inputs.is_empty() {
-            return Ok(());
+            return Ok(SendInputStats::default());
         }
 
-        let sent = unsafe {
-            SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                size_of::<INPUT>() as i32,
-            )
+        let sent_events = inputs.len() as u32;
+        let accepted_events = unsafe {
+            SendInput(sent_events, inputs.as_ptr(), size_of::<INPUT>() as i32)
         };
-        if sent as usize != inputs.len() {
+        let stats = SendInputStats {
+            sent_events,
+            accepted_events,
+            unicode_chars,
+        };
+
+        if let Some(ref mut recorder) = *self.trace.borrow_mut() {
+            if let Err(err) = recorder.record_send_input(stats) {
+                error!(error = %err, "failed to write SendInput trace record");
+            }
+        }
+
+        if accepted_events != sent_events {
             return Err(FrontendError::Output(format!(
-                "SendInput sent {sent} of {} events",
-                inputs.len()
+                "SendInput accepted {accepted_events} of {sent_events} events"
             )));
         }
-        Ok(())
+        Ok(stats)
     }
 }
 
@@ -98,8 +133,14 @@ impl Default for Win32SendInputSink {
 
 impl TextOutputSink for Win32SendInputSink {
     fn commit_text(&mut self, text: &str) -> Result<(), FrontendError> {
-        info!(committed = %text, "SendInput(KEYEVENTF_UNICODE)");
-        self.send_unicode_str(text)
+        let stats = self.send_unicode_str(text)?;
+        info!(
+            committed = %text,
+            send_input_accepted = stats.accepted_events,
+            unicode_chars = stats.unicode_chars,
+            "SendInput(KEYEVENTF_UNICODE)"
+        );
+        Ok(())
     }
 
     fn update_composition(&mut self, view: &CompositionView) -> Result<(), FrontendError> {
@@ -167,6 +208,8 @@ impl TextOutputSink for Win32SendInputSink {
 struct HookRuntime {
     session: *mut ImeSession,
     sink: Win32SendInputSink,
+    options: HookOptions,
+    trace: SharedTrace,
 }
 
 thread_local! {
@@ -253,30 +296,66 @@ unsafe extern "system" fn low_level_keyboard_proc(
         let msg = w_param as u32;
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
             let kb = &*(l_param as *const KBDLLHOOKSTRUCT);
-            // Never intercept our own SendInput(KEYEVENTF_UNICODE) synthetic events.
-            if (kb.flags & LLKHF_INJECTED) == 0 {
-                let modifiers = current_modifiers();
-                if let Some(event) = translate_vk(kb.vkCode as u16, modifiers) {
-                    let consumed = HOOK_STATE.with(|cell| {
-                        let mut guard = cell.borrow_mut();
-                        if let Some(rt) = guard.as_mut() {
-                            let session = &mut *rt.session;
-                            match dispatch_key_event(session, &mut rt.sink, event) {
-                                Ok(swallow) => swallow,
-                                Err(err) => {
-                                    error!(error = %err, "failed to dispatch key event");
-                                    false
-                                }
-                            }
-                        } else {
-                            false
-                        }
-                    });
+            let is_injected = (kb.flags & LLKHF_INJECTED) != 0;
+            let extra_info = kb.dwExtraInfo;
 
-                    if consumed {
-                        return 1;
+            let consumed = HOOK_STATE.with(|cell| {
+                let mut guard = cell.borrow_mut();
+                let Some(rt) = guard.as_mut() else {
+                    return false;
+                };
+
+                let decision =
+                    evaluate_hook_event(rt.options.accept_injected, is_injected, extra_info);
+                if !decision.should_process() {
+                    return false;
+                }
+
+                let modifiers = current_modifiers();
+                let Some(event) = translate_vk(kb.vkCode as u16, modifiers) else {
+                    return false;
+                };
+
+                // Test-only trace counter increment (zero overhead when trace is None).
+                let trace_seq = rt
+                    .trace
+                    .borrow_mut()
+                    .as_mut()
+                    .map(|recorder| recorder.begin_received_key());
+
+                let session = &mut *rt.session;
+                let swallow = match dispatch_key_event(session, &mut rt.sink, event) {
+                    Ok(swallow) => swallow,
+                    Err(err) => {
+                        error!(error = %err, "failed to dispatch key event");
+                        false
+                    }
+                };
+
+                if let Some((seq, run_keys)) = trace_seq {
+                    if let Some(ref mut recorder) = *rt.trace.borrow_mut() {
+                        if let Err(err) = recorder.finish_received_key(
+                            seq,
+                            run_keys,
+                            kb.vkCode,
+                            kb.scanCode,
+                            kb.flags,
+                            extra_info,
+                            is_injected,
+                            decision,
+                            swallow,
+                            event.code == KeyCode::Enter,
+                        ) {
+                            error!(error = %err, "failed to write hook key trace record");
+                        }
                     }
                 }
+
+                swallow
+            });
+
+            if consumed {
+                return 1;
             }
         }
     }
@@ -285,11 +364,17 @@ unsafe extern "system" fn low_level_keyboard_proc(
 }
 
 /// Low-level Windows keyboard hook frontend.
-pub struct Win32HookFrontend;
+pub struct Win32HookFrontend {
+    options: HookOptions,
+}
 
 impl Win32HookFrontend {
     pub fn new() -> Self {
-        Self
+        Self::with_options(HookOptions::default())
+    }
+
+    pub fn with_options(options: HookOptions) -> Self {
+        Self { options }
     }
 }
 
@@ -320,15 +405,40 @@ impl InputFrontend for Win32HookFrontend {
     }
 
     fn run(&mut self, session: &mut ImeSession) -> Result<(), FrontendError> {
+        let trace_recorder = if self.options.trace_enabled {
+            let rec = HookTraceRecorder::open(self.options.trace_log_path.as_ref())
+                .map_err(|e| FrontendError::Platform(format!("failed to open trace log: {e}")))?;
+            Some(rec)
+        } else {
+            None
+        };
+        let shared_trace: SharedTrace = Rc::new(RefCell::new(trace_recorder));
+
+        if self.options.accept_injected {
+            warn!(
+                signature = format!("0x{:x}", TSUZURI_SENDINPUT_SIGNATURE),
+                "TEST MODE ACTIVE: --test-accept-injected is enabled (external LLKHF_INJECTED accepted; self SendInput excluded via dwExtraInfo signature)."
+            );
+        }
+        if self.options.trace_enabled {
+            info!(
+                trace_log = ?self.options.trace_log_path,
+                "TEST TRACE ACTIVE: JSONL hook/SendInput trace enabled."
+            );
+        }
+
         HOOK_STATE.with(|cell| {
             *cell.borrow_mut() = Some(HookRuntime {
                 session: session as *mut ImeSession,
-                sink: Win32SendInputSink::new(),
+                sink: Win32SendInputSink::with_trace(Rc::clone(&shared_trace)),
+                options: self.options.clone(),
+                trace: shared_trace,
             });
         });
 
         let hmod = unsafe { GetModuleHandleW(null()) };
-        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hmod, 0) };
+        let hook =
+            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hmod, 0) };
         if hook.is_null() {
             HOOK_STATE.with(|cell| {
                 *cell.borrow_mut() = None;
@@ -341,6 +451,8 @@ impl InputFrontend for Win32HookFrontend {
         let _guard = HookGuard(hook);
         info!(
             engine = session.engine_name(),
+            accept_injected = self.options.accept_injected,
+            trace_enabled = self.options.trace_enabled,
             "Tsuzuri Windows low-level hook active. Toggle IME with Hankaku/Zenkaku or Ctrl+Space. Press Ctrl+C in this console to stop."
         );
 
