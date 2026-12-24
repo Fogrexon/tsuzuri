@@ -486,6 +486,9 @@ function Invoke-KeyDropRun {
         [int]$PollMs = 100,
         # 打鍵後に Enter を送るか（Tsuzuri は Enter で確定してアプリへ出す）
         [string]$CommitKey = 'enter',
+        # Direct モードでは確定 Enter がアプリに素通しされて改行になる。
+        # 送信した文字列の差分には改行を含めないので、末尾の改行を落とす。
+        [switch]$TrimTrailingNewline,
         # バースト送信の実体（未指定なら Unicode 送信）
         [scriptblock]$SendAll = $null,
         # 間隔 0 のバースト: 1 回の SendInput に全イベントを詰める
@@ -553,6 +556,10 @@ function Invoke-KeyDropRun {
         if ($stablePollCount -ge 3 -and $settleSw.Elapsed.TotalMilliseconds -ge 500) { break }
     }
     $settleWait = $settleSw.Elapsed.TotalMilliseconds
+
+    if ($TrimTrailingNewline) {
+        $received = $received.TrimEnd("`r", "`n")
+    }
 
     $totalDuration = $stopwatch.Elapsed.TotalMilliseconds
 
@@ -777,7 +784,8 @@ foreach ($rate in $rateValues) {
         $logFrom = Get-LogLength -Path $AppLog
         $run = Invoke-KeyDropRun -Text $corpus -CharsPerSecond $rate -SendOne $sendOne `
             -ReadText $readText -ResetText $resetText -SettleMs $SettleMs -PollMs $pollMs `
-            -CommitKey $CommitKey -SendAll $sendAll -SingleCall:($rate -le 0)
+            -CommitKey $CommitKey -SendAll $sendAll -SingleCall:($rate -le 0) `
+            -TrimTrailingNewline:($ImeMode -eq 'direct' -and $CommitKey -eq 'enter')
 
         $diff = Compare-KeyDropText -Expected $expected -Actual $run.Received
         $hookCount = Get-HookCountFromLog -Path $AppLog -Pattern $HookPattern -From $logFrom
