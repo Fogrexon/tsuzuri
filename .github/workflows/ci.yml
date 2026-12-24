@@ -1,0 +1,209 @@
+# Tsuzuri CI / Release
+#
+# - すべてのブランチ push と pull_request: Linux 単体試験 + Windows 単体試験 + NSIS インストーラの実機テスト
+# - タグ push (v*): 上記に加えて private GitHub Release へ生成物を添付
+# - workflow_dispatch: 手動実行（Release はタグ ref のときだけ）
+#
+# keydrop.yml（workflow_dispatch 専用のキー取りこぼし試験）とは独立。ここからは呼ばない。
+# ビルドターゲットは windows-latest のネイティブ MSVC（後述の packaging/windows/README.md 参照）。
+#
+# 権限: 既定は contents: read。Release ジョブだけ contents: write。
+# 認証は GitHub の標準トークン (${{ github.token }}) のみで、Personal token は使わない。
+
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-test:
+    name: Linux / tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: cargo test --workspace
+        shell: bash
+        run: cargo test --workspace --locked
+
+  windows-package:
+    name: Windows / tests + NSIS package
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: cargo test --workspace (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed with exit code $LASTEXITCODE" }
+
+      - name: Build tsuzuri-win.exe (release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked -p tsuzuri-win
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+
+      - name: Smoke test tsuzuri-win.exe --help
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = & .\target\release\tsuzuri-win.exe --help 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) { throw "tsuzuri-win.exe --help exited with $code" }
+          if ($out -notmatch 'tsuzuri-win') { throw "unexpected --help output" }
+
+      - name: Ensure NSIS 3.x
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $makensis = $null
+          $cmd = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($cmd) { $makensis = $cmd.Source }
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+            "$env:ProgramFiles\NSIS\makensis.exe"
+          )
+          if (-not $makensis) {
+            foreach ($p in $candidates) {
+              if (Test-Path $p) { $makensis = $p; break }
+            }
+          }
+          if (-not $makensis) {
+            Write-Host "NSIS not present; installing with Chocolatey"
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed with $LASTEXITCODE" }
+            foreach ($p in $candidates) {
+              if (Test-Path $p) { $makensis = $p; break }
+            }
+          }
+          if (-not $makensis) { throw "NSIS (makensis.exe) not found after install" }
+          $dir = Split-Path $makensis
+          if (($env:Path -split ';') -notcontains $dir) {
+            Add-Content -Path $env:GITHUB_PATH -Value $dir
+            $env:Path = "$dir;$env:Path"
+          }
+          & $makensis -VERSION
+          if ($LASTEXITCODE -ne 0) { throw "makensis -VERSION failed" }
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if (-not $version) { throw "workspace version not found in Cargo.toml" }
+          Write-Host "version: $version"
+          & .\packaging\windows\build-installer.ps1 -Version $version
+          if ($LASTEXITCODE -ne 0) { throw "installer build failed with exit code $LASTEXITCODE" }
+
+      - name: Test installer (silent install / upgrade / uninstall)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = Get-ChildItem .\dist\Tsuzuri-Setup-*.exe | Select-Object -First 1
+          if (-not $setup) { throw "installer not found in dist" }
+          & .\packaging\windows\test-installer.ps1 -SetupPath $setup.FullName
+          if ($LASTEXITCODE -ne 0) { throw "installer test failed with exit code $LASTEXITCODE" }
+
+      - name: Collect artifacts and checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Copy-Item .\target\release\tsuzuri-win.exe .\dist\tsuzuri-win.exe -Force
+          $lines = Get-ChildItem .\dist -File |
+            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
+            Sort-Object Name |
+            ForEach-Object {
+              "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+            }
+          $lines | Set-Content -Path .\dist\SHA256SUMS.txt -Encoding ascii
+          Get-Content .\dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tsuzuri-windows-x64
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release (tag v*)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux-test, windows-package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tsuzuri-windows-x64
+          path: dist
+
+      - name: Check tag matches workspace version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          [ -n "$version" ] || { echo "::error::workspace version not found in Cargo.toml"; exit 1; }
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match workspace version v$version"
+            exit 1
+          fi
+          test -f "dist/Tsuzuri-Setup-$version.exe" || { echo "::error::installer missing: dist/Tsuzuri-Setup-$version.exe"; exit 1; }
+          test -f dist/tsuzuri-win.exe || { echo "::error::tsuzuri-win.exe missing"; exit 1; }
+          test -f dist/SHA256SUMS.txt || { echo "::error::SHA256SUMS.txt missing"; exit 1; }
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish private GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --title "Tsuzuri $TAG" --generate-notes
+          fi

@@ -1,0 +1,37 @@
+Tsuzuri - Third-Party Notices and License Information
+=====================================================
+
+Tsuzuri itself
+--------------
+Tsuzuri is licensed under MIT OR Apache-2.0, as declared in the
+repository's Cargo.toml. This installer does not include the Tsuzuri
+source code.
+
+Language models are NOT bundled
+-------------------------------
+This installer does NOT include any kanji conversion model weights.
+Tsuzuri connects to an OpenAI-compatible endpoint that the user supplies
+(for example a local llama.cpp / llama-server started separately) and
+uses a model name given in:
+    %APPDATA%\tsuzuri\tsuzuri.toml
+(or via the TSUZURI_ENDPOINT / TSUZURI_MODEL environment variables).
+
+Models known to work with the jinen_zenz prompt format include
+jinen-v2 (by togatogah) and zenz-v3.2 (by Miwa-Keita). Those model
+weights are distributed under Creative Commons Attribution-ShareAlike
+4.0 International (CC BY-SA 4.0):
+    https://creativecommons.org/licenses/by-sa/4.0/
+
+If you download, bundle, or redistribute those model weights, you must
+comply with CC BY-SA 4.0: give appropriate credit (model name, author,
+source, and license link), indicate if changes were made, and
+distribute your contributions under the same license. The Tsuzuri
+MIT/Apache-2.0 license does NOT apply to those model weights.
+
+The model files are obtained by the user, not by this installer, and
+are not authored or warranted by the Tsuzuri project.
+
+Rust dependencies
+-----------------
+Tsuzuri is built with third-party Rust crates. See Cargo.lock in the
+Tsuzuri repository for the exact versions and each crate's license.
