@@ -51,6 +51,34 @@ enabled = true
 # 学習辞書の保存先パス（未指定時は OS のユーザーデータディレクトリ配下 learning.json）
 # path = ""
 
+[sidecar]
+# llama.cpp サイドカー自動管理を有効にするか（既定: false）
+enabled = false
+
+# llama-server 実行ファイルのパス（コード内に既定パスはハードコードしていません）
+# binary_path = "C:\\tools\\llama.cpp\\llama-server.exe"
+
+# GGUF モデルファイルの保存先／読込先パス
+# model_path = "C:\\Users\\<user>\\AppData\\Local\\tsuzuri\\models\\model.gguf"
+
+# model_path が未存在のときだけ自動ダウンロードする URL（失敗時は明示エラー・別モデルへ無断切替しない）
+# model_download_url = "https://example.invalid/path/to/model.gguf"
+
+# モデルファイルの期待 SHA-256（小文字 hex。不一致時は .part を破棄して明示エラー）
+# model_sha256 = ""
+
+# サイドカーの待受ホスト・ポート（ポート 0 のままでは起動不可）
+host = "127.0.0.1"
+port = 18080
+
+# llama-server への追加引数
+extra_args = ["--ctx-size", "512"]
+
+# 死活監視間隔・起動待機タイムアウト（ミリ秒）・最大自動再起動回数
+health_interval_ms = 2000
+startup_timeout_ms = 30000
+max_restarts = 3
+
 [test]
 # [試験専用・既定 false] 外部ハーネス等からの LLKHF_INJECTED キー入力をフックで受理する
 # （Tsuzuri 自身の SendInput は dwExtraInfo 署名 0x54535a52 により常に除外）

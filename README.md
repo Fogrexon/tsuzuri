@@ -13,14 +13,21 @@ tsuzuri (Cargo workspace)
 │   ├── romaji.rs         # 重み付き格子 DP ローマ字→ひらがな変換（3候補・疑わしい判定）
 │   ├── romaji_variants.rs# 明示的な異綴り表（ヘボン/訓令・n/m・長音・促音・小書き分離）
 │   ├── learning.rs       # ユーザー学習辞書（確定したローマ字→日本語を優先・無効化可）
+│   ├── sidecar.rs        # llama.cpp サイドカー自動起動・死活監視/再起動・SHA-256 検証付き自動DL
 │   ├── state.rs          # 入力状態機械 (Empty -> Composing -> Converting)
 │   ├── converter.rs      # ConversionEngine trait + FixedDummyEngine / LocalLlamaEngine
 │   ├── config.rs         # tsuzuri.toml / 環境変数ローダー（既定URL・モデル名なし）
 │   └── frontend.rs       # OS フロントエンド境界 trait (TextOutputSink / InputFrontend)
 ├── crates/tsuzuri-win    # Phase 1 最小縦串フロントエンド（#[cfg(windows)] 分離）
-│   ├── win32_hook.rs     # WH_KEYBOARD_LL + SendInput(KEYEVENTF_UNICODE)
+│   ├── win32_hook.rs     # WH_KEYBOARD_LL + SendInput(KEYEVENTF_UNICODE) + 試験用注入受理
+│   ├── candidate_ui.rs   # Win32 非アクティブ常駐ポップアップ候補ウィンドウ（GDI）
+│   ├── ui_layout.rs      # ポップアップ画面内クランプ・3候補/疑わしい/[学習]レイアウト計算
+│   ├── hook_policy.rs    # 自己送信署名 (dwExtraInfo)・注入判定・JSONL トレース
 │   └── simulator.rs      # 非 Windows でも縦串検証できる CLI シミュレータ (--sim)
-└── crates/tsuzuri-tsf    # Phase 2 用予約 crate（将来 TSF TIP COM in-proc DLL を実装）
+└── crates/tsuzuri-tsf    # Phase 2 TSF TIP COM in-proc DLL（cdylib + rlib）
+    ├── guid.rs           # CLSID_TSUZURI_TIP / GUID_TSUZURI_PROFILE
+    ├── bridge.rs         # TSF 向け OS 非依存ブリッジ (TsfTipCore / TsfEditCollector)
+    └── com_tip.rs        # #[cfg(windows)] ITfTextInputProcessor / ITfKeyEventSink / ITfEditSession / COM exports
 ```
 
 ### データフロー
@@ -65,6 +72,39 @@ Tsuzuri のコード内には **既定のエンドポイント URL・既定の�
    - `TSUZURI_ENTER_BEHAVIOR`: `convert_and_commit`（既定）または `commit_hiragana`
    - `TSUZURI_LEARNING_ENABLED`: 学習辞書の有効/無効（`true` / `false`、既定 `true`）
    - `TSUZURI_LEARNING_PATH`: 学習辞書の保存先パス（未指定時は OS のユーザーデータディレクトリ）
+   - `TSUZURI_SIDECAR_ENABLED` / `TSUZURI_SIDECAR_BIN` / `TSUZURI_SIDECAR_MODEL_PATH` / `TSUZURI_SIDECAR_MODEL_URL` / `TSUZURI_SIDECAR_MODEL_SHA256` / `TSUZURI_SIDECAR_PORT`: `llama.cpp` サイドカー自動管理・モデル自動ダウンロード設定（既定 OFF）
+
+### プロンプト形式別 `tsuzuri.toml` 設定例
+
+#### 例 A: `jinen_zenz` 形式（`jinen-v2-small` / `zenz-v3.2-small` + ローカル `llama.cpp` サイドカー管理）
+
+`jinen-v2-small`・`zenz-v3.2-small` はカタカナ読み入力（`\uEE02<左文脈>\uEE00<カタカナ読み>\uEE01`）を前提とするため、`prompt_format = "jinen_zenz"` を指定します（両モデルのライセンスは **CC-BY-SA-4.0**）。
+
+```toml
+[engine]
+endpoint = "http://127.0.0.1:18080"
+model = "jinen-v2-small-q8_0"   # llama-server 側で提供するモデルIDを指定
+prompt_format = "jinen_zenz"
+
+[sidecar]
+enabled = true
+binary_path = "C:\\tools\\llama.cpp\\llama-server.exe"
+model_path = "C:\\Users\\<user>\\AppData\\Local\\tsuzuri\\models\\jinen-v2-small-q8_0.gguf"
+model_download_url = "<配布元 GGUF URL を設定>"
+model_sha256 = "<期待する SHA-256 hex を設定>"
+host = "127.0.0.1"
+port = 18080
+extra_args = ["--ctx-size", "512"]
+```
+
+#### 例 B: `chat` 形式（OpenAI 互換 `/v1/chat/completions` + JSON Schema）
+
+```toml
+[engine]
+endpoint = "http://127.0.0.1:8080"   # リモート URL 指定時は打鍵内容が外部送信されます
+model = "<エンドポイント側のモデルID>"
+prompt_format = "chat"
+```
 
 > **未設定時の挙動**: `endpoint` または `model` が未設定の場合、起動ログにその旨を出力し、ネットワーク不要の `FixedDummy` エンジンにフォールバックします。
 >
@@ -131,11 +171,23 @@ powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 
 
 環境変数 `TSUZURI_TEST_ACCEPT_INJECTED=1` / `TSUZURI_TEST_TRACE=1` / `TSUZURI_TEST_TRACE_LOG=<path>`、または `tsuzuri.toml` の `[test]` セクションでも指定できます。
 
+## TSF TIP DLL（`tsuzuri-tsf`、Phase 2 最小縦串）
+
+`crates/tsuzuri-tsf` は `tsuzuri-core` を再利用する COM in-proc DLL（`ITfTextInputProcessor` / `ITfKeyEventSink` / `ITfCompositionSink` / `ITfEditSession`）です。
+
+```powershell
+# Windows 向け DLL ビルド（Linux からのクロスビルドも --target x86_64-pc-windows-gnu で可）
+cargo build -p tsuzuri-tsf --release
+
+# 管理者権限コマンドプロンプトで COM / TSF プロファイル登録・解除（実機検証前）
+regsvr32 target\release\tsuzuri_tsf.dll
+regsvr32 /u target\release\tsuzuri_tsf.dll
+```
+
 ## 現状の制限・未実装事項
 
-- **TSF TIP 未実装**: 現在は Phase 1 試作（`WH_KEYBOARD_LL` + `SendInput(KEYEVENTF_UNICODE)`）のみ。`crates/tsuzuri-tsf` は設計と境界の予約 crate のみで、COM in-proc DLL（`ITfTextInputProcessor` / `ITfKeyEventSink` / `ITfDisplayAttributeProvider`）は次フェーズ。
-- **インライン未確定表示・候補ウィンドウ UI 未実装**: 現在の `tsuzuri-win` は未確定文字列（preedit）および候補一覧をコンソール（stderr）に表示するのみで、キャレット追従のポップアップ UI は未実装。
-- **llama.cpp サイドカーの自動起動・死活監視未実装**: `LocalLlamaEngine` は起動済み OpenAI 互換エンドポイントへの HTTP クライアントのみを提供。サイドカープロセスのライフサイクル管理（起動・停止・ヘルスチェック）は未実装。
-- **GBNF 文法ファイルの直接指定**: 現在は OpenAI 互換 `response_format` (`json_schema`) を使用。`llama.cpp` 独自 `grammar` フィールドの併用オプションは未実装。
-- **キーボード配列対応**: `win32_hook.rs` の VK→文字変換は基本的な英数・主要記号の最小実装（JIS 配列固有の記号配置や `ToUnicodeEx` による厳密な配列追従は未実装）。
-- **Windows 実機でのキーフック動作テスト未実施**: 開発機（Linux）上でのビルド・テストおよびクロスチェックまでを実施済み。
+- **低レベルフックの制限（SPEC §9 参照）**: `tsuzuri-win` は管理者権限アプリ（UIPI）・一部ゲーム/RDP/UAC 画面では動作せず、Chromium/Electron 等でキャレット座標が取れない場合はマウスカーソル付近へフォールバックします。
+- **TSF TIP の実機検証・表示属性/候補 UI 連携未実施**: `crates/tsuzuri-tsf` は COM DLL のビルド・リンクと OS 非依存ブリッジ単体テストまで完了。Windows 実機での `regsvr32` 登録・実アプリ打鍵試験、および `ITfDisplayAttributeProvider`（下線属性）・TSF 側候補ウィンドウ連携は未実装。
+- **常駐ポップアップ UI の Windows 実機目視検証未実施**: `candidate_ui.rs`（Win32 GDI 非アクティブポップアップ）はクロスビルド・レイアウト単体テストまで完了。Windows 実機での DPI スケーリング・マルチモニタ実測は未実施。
+- **GBNF 文法ファイルの直接指定**: `chat` 形式は OpenAI 互換 `response_format` (`json_schema`)、`jinen_zenz` 形式は `/v1/completions` 特殊トークン方式を使用。`llama.cpp` 独自 `grammar` フィールドの併用オプションは未実装。
+- **キーボード配列対応**: `win32_hook.rs` / `tsuzuri-tsf` の VK→文字変換は基本英数・主要記号の最小実装（JIS 配列固有の記号配置や `ToUnicodeEx` による厳密な配列追従は未実装）。

@@ -150,3 +150,13 @@ JSONL で保持し、生成スクリプトも残す（再現可能に）。
 - 20〜30文字 p95 300ms 目標は達成（目標の 4〜6%）。下限目安 10ms/文字も大幅に下回る（0.42 ms/文字）。
 - ライセンス: jinen-v2・zenz-v3.2 とも **CC-BY-SA-4.0**（配布時は表示・継承の確認が必要）。
 - ライセンス表記とモデルの取得先・ハッシュは README に記載する。
+
+## 9. Phase 1 低レベルキーボードフック（`WH_KEYBOARD_LL`）の既知制限
+
+Phase 1 フロントエンド（`tsuzuri-win`：`SetWindowsHookExW(WH_KEYBOARD_LL)` + `SendInput(KEYEVENTF_UNICODE)`）は UX 検証と最小縦串のための実装であり、Windows OS の仕様上以下の制限がある。これらを根本解消するため、Phase 2 で `tsuzuri-tsf`（TSF TIP COM in-proc DLL）へ載せ替える。
+
+1. **管理者権限アプリ（UIPI 制限）**: 通常権限（Medium Integrity）で起動した `tsuzuri-win` からは、管理者権限（High Integrity）で動くウィンドウや UAC プロンプトへ `SendInput` が届かず、フックによる介入も制限される。
+2. **一部アプリでの非対応・競合**: 独自の Raw Input / DirectInput を用いるゲーム、リモートデスクトップクライアント、セッション 0（サービス環境）、画面ロック画面、および独自 IME 統合を持つ一部アプリでは、`WH_KEYBOARD_LL` または `SendInput(KEYEVENTF_UNICODE)` が効かない・文字化け・既存 IME と競合する場合がある。
+3. **フックタイムアウト（`LowLevelHooksTimeout`）**: コールバック処理が OS 規定のタイムアウトを超過すると、Windows が無警告で低レベルフックを解除する場合がある。変換処理のブロッキング時間や外部ネットワーク遅延の影響を受けやすい。
+4. **インライン未確定表示の不可**: 低レベルフックからは対象アプリのテキストバッファへ直接未確定文字列（下線付き preedit）を書き込めないため、Phase 1 ではキャレット付近の非アクティブ・ポップアップ候補ウィンドウで補う。インライン未確定編集・`ITfDisplayAttributeProvider` 対応は `tsuzuri-tsf` で行う。
+5. **キャレット座標の取得限界**: `GetGUIThreadInfo` の `rcCaret` を公開しないアプリ（Chromium 系・Electron 等）では、ポップアップ表示位置がマウスカーソル付近へのフォールバックとなる。
