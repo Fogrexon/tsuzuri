@@ -10,6 +10,8 @@
 ;   <repo>/README.md
 ;   packaging/windows/NOTICES.txt
 ;   packaging/windows/README-WINDOWS.md
+;   build-installer.ps1 がこれらを絶対パスの /D 定義で渡す（Windows での相対パス解決の
+;   差異を避けるため）。直接 makensis を呼ぶ場合の既定値は __FILEDIR__ 基準。
 ;
 ; 設計:
 ;   - マシン単位インストール（$PROGRAMFILES64\Tsuzuri、管理者権限）。

@@ -69,17 +69,18 @@ if (-not $makensis) {
 }
 
 $nsi = Join-Path $PSScriptRoot "tsuzuri.nsi"
+# NSIS の相対パス解決は Windows と Linux で癖があるため、入力はすべて絶対パスで渡す。
 $defs = @(
     "/DVERSION=$Version",
     "/DVERSIONNUM=$versionNum",
-    "/DOUTDIR=$OutDir"
+    "/DAPP_EXE=$ExePath",
+    "/DTSF_DLL=$TsfDllPath",
+    "/DOUTDIR=$OutDir",
+    "/DEXAMPLE_TOML=$(Join-Path $repoRoot 'tsuzuri.example.toml')",
+    "/DREADME=$(Join-Path $repoRoot 'README.md')",
+    "/DNOTICES=$(Join-Path $PSScriptRoot 'NOTICES.txt')",
+    "/DREADME_WINDOWS=$(Join-Path $PSScriptRoot 'README-WINDOWS.md')"
 )
-if ($PSBoundParameters.ContainsKey('ExePath')) {
-    $defs += "/DAPP_EXE=$ExePath"
-}
-if ($PSBoundParameters.ContainsKey('TsfDllPath')) {
-    $defs += "/DTSF_DLL=$TsfDllPath"
-}
 
 Write-Host "makensis: $makensis"
 Write-Host "version : $Version ($versionNum)"
