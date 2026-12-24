@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Tsuzuri（つづり）高速入力のキー取りこぼし試験ハーネス（Windows 用）。
 
@@ -56,6 +56,9 @@ param(
 
     [ValidateRange(1, 10000)][int]$Length = 200,
     [int]$Seed = 20261224,
+    # コーパスに語間の空白を含める（既定は英小文字のみ 200 文字。Hiragana モードでは空白が
+    # フックに飲み込まれて候補生成に乗らないため、既定は空白なし）
+    [switch]$IncludeSpace,
     [ValidateRange(1, 1000)][int]$Repeat = 10,
 
     # 打鍵後に文字が出るのを待つ上限。LLM 変換の完了待ちに使う。
@@ -69,6 +72,10 @@ param(
     # 試験中の IME モード（記録と妥当性ゲートの期待値に使う。切替は手動）
     [ValidateSet('direct', 'hiragana')]
     [string]$ImeMode = 'hiragana',
+
+    # 実行前に Ctrl+Space を 1 回送って IME モードを切り替える（手動切替の代わり。
+    # 注入受理モードで起動しているときだけ有効）
+    [switch]$ToggleIme,
 
     # 変換後の期待文字列（あれば送信文字列ではなくこれと比較する）
     [string]$ExpectedFile = '',
@@ -330,6 +337,24 @@ function Send-VkAll {
     $size = [System.Runtime.InteropServices.Marshal]::SizeOf([type][KeyDropNative+INPUT])
     $accepted = [KeyDropNative]::SendInput([uint32]$arr.Length, [KeyDropNative+INPUT[]]$arr, $size)
     return [pscustomobject]@{ Sent = $arr.Length; Accepted = [int]$accepted }
+}
+
+function Send-ToggleImeChord {
+    <#
+      Ctrl+Space を修飾キー別送で送る（ハーネスの自動切替用）。
+      注入受理モードで起動していないとフックに無視される。
+    #>
+    $size = [System.Runtime.InteropServices.Marshal]::SizeOf([type][KeyDropNative+INPUT])
+    $ctrlDown = [KeyDropNative]::VirtualKey([KeyDropNative]::VK_CONTROL, $false)
+    $ctrlUp = [KeyDropNative]::VirtualKey([KeyDropNative]::VK_CONTROL, $true)
+    $spaceDown = [KeyDropNative]::VirtualKey([uint16]0x20, $false)
+    $spaceUp = [KeyDropNative]::VirtualKey([uint16]0x20, $true)
+    [void][KeyDropNative]::SendInput(1, [KeyDropNative+INPUT[]]@($ctrlDown), $size)
+    Wait-WithPump -Milliseconds 80
+    [void][KeyDropNative]::SendInput(2, [KeyDropNative+INPUT[]]@($spaceDown, $spaceUp), $size)
+    Wait-WithPump -Milliseconds 80
+    [void][KeyDropNative]::SendInput(1, [KeyDropNative+INPUT[]]@($ctrlUp), $size)
+    Wait-WithPump -Milliseconds 150
 }
 
 function Send-CtrlKey {
@@ -608,7 +633,7 @@ if ($SelfTest) {
 
 if (-not $OutDir) { $OutDir = Join-Path $PSScriptRoot 'results' }
 
-$corpus = New-RomajiCorpus -Length $Length -Seed $Seed -IncludeSpace
+$corpus = New-RomajiCorpus -Length $Length -Seed $Seed -IncludeSpace:$IncludeSpace
 
 # 期待文字列。Direct モードなら送信したローマ字がそのまま出る。
 # Hiragana モードで変換後の文字列と比べたいときは -ExpectedFile に用意した本文を渡す
@@ -685,6 +710,11 @@ else {
     Focus-TargetWindow -Process $targetProcess
     $readText = { Read-TargetTextViaClipboard }
     $resetText = { Clear-TargetText }
+}
+
+if ($ToggleIme) {
+    Write-Host 'IME モードを Ctrl+Space で切り替える（-ToggleIme）'
+    Send-ToggleImeChord
 }
 
 # ---------------------------------------------------------------------------

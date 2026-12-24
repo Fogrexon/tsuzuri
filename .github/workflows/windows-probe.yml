@@ -48,7 +48,8 @@ jobs:
               -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru -WindowStyle Hidden
           Start-Sleep -Milliseconds 800
           "ime alive=$(-not $p.HasExited) pid=$($p.Id)"
-          powershell.exe -STA -NoProfile -File 'tools\win\keydrop\Invoke-KeyDropTest.ps1' `
+          pwsh -NoProfile -Command "apartment=$([Threading.Thread]::CurrentThread.ApartmentState); ps=\$PSVersionTable.PSVersion"
+          pwsh -NoProfile -STA -File 'tools\win\keydrop\Invoke-KeyDropTest.ps1' `
               -Target self -SendMode vk -Rates 50 -Repeat 1 -SettleMs 3000 `
               -OutDir 'probe-results' -AppLog $trace -HookPattern 'hook received keys=(\d+)'
           "harness_exit=$LASTEXITCODE"
