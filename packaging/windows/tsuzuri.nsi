@@ -134,6 +134,8 @@ Section "Tsuzuri (required)" SecMain
   DetailPrint "Registering Tsuzuri TSF DLL..."
   ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s "$INSTDIR\tsuzuri_tsf.dll"' $0
   ${If} $0 != 0
+    ; サイレント実行ではダイアログを出さずに終了コードだけ返す
+    IfSilent +2 0
     MessageBox MB_ICONSTOP|MB_OK "Failed to register Tsuzuri TSF DLL (regsvr32 exit code $0). Installation aborted."
     SetErrorLevel 1
     Abort
