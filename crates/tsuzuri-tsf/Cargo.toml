@@ -5,7 +5,15 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Reserved crate for future Windows Text Services Framework (TSF) TIP COM in-proc DLL frontend"
+description = "Windows Text Services Framework (TSF) TIP COM in-proc DLL frontend for Tsuzuri"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 tsuzuri-core.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-core.workspace = true
