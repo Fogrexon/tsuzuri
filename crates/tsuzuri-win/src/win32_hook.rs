@@ -112,7 +112,32 @@ impl TextOutputSink for Win32SendInputSink {
                 eprintln!("[Tsuzuri:{mode_label}] (ready)");
             }
             ImePhase::Composing => {
-                eprintln!("[Tsuzuri:{mode_label}] {}", view.preedit_text());
+                if view.showing_raw_romaji {
+                    eprintln!("[Tsuzuri:{mode_label}:RAW] {}", view.raw_romaji);
+                } else {
+                    let flag = if view.is_suspicious {
+                        format!(" [? cost={:.1}]", view.best_romaji_cost)
+                    } else {
+                        String::new()
+                    };
+                    let dp_list: Vec<String> = view
+                        .romaji_candidates
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            if i == view.selected_romaji_index {
+                                format!("[{}:{}]", i + 1, c.hiragana)
+                            } else {
+                                format!("{}:{}", i + 1, c.hiragana)
+                            }
+                        })
+                        .collect();
+                    eprintln!(
+                        "[Tsuzuri:{mode_label}]{flag} {}  (Tab/↑↓: {})",
+                        view.preedit_text(),
+                        dp_list.join(" ")
+                    );
+                }
             }
             ImePhase::Converting => {
                 let list: Vec<String> = view

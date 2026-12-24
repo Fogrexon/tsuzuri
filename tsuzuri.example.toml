@@ -37,3 +37,10 @@ enter_behavior = "convert_and_commit"
 
 # 1回の変換で要求する最大候補数
 max_candidates = 5
+
+[learning]
+# 確定した（ローマ字列 → 日本語）のユーザー学習辞書を有効にするか（既定: true）
+enabled = true
+
+# 学習辞書の保存先パス（未指定時は OS のユーザーデータディレクトリ配下 learning.json）
+# path = ""

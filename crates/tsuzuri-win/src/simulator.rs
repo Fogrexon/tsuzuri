@@ -19,7 +19,19 @@ impl TextOutputSink for ConsoleSink {
 
     fn update_composition(&mut self, view: &CompositionView) -> Result<(), FrontendError> {
         if view.candidates.is_empty() {
-            println!("PREEDIT => {}", view.preedit_text());
+            if view.showing_raw_romaji {
+                println!("PREEDIT[RAW] => {}", view.raw_romaji);
+            } else if view.is_suspicious {
+                let dp: Vec<String> = view
+                    .romaji_candidates
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| format!("{}:{}({:.1})", i + 1, c.hiragana, c.cost))
+                    .collect();
+                println!("PREEDIT[?] => {}  [{}]", view.preedit_text(), dp.join(" | "));
+            } else {
+                println!("PREEDIT => {}", view.preedit_text());
+            }
         } else {
             let rendered: Vec<String> = view
                 .candidates

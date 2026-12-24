@@ -10,7 +10,9 @@ Windows 向けローマ字→直接日本語変換入力ツール（Rust 製）�
 ```text
 tsuzuri (Cargo workspace)
 ├── crates/tsuzuri-core   # OS 非依存コア（Linux で cargo test 可・Windows 依存ゼロ）
-│   ├── romaji.rs         # 決定論的ローマ字→ひらがな変換（モデル不使用）
+│   ├── romaji.rs         # 重み付き格子 DP ローマ字→ひらがな変換（3候補・疑わしい判定）
+│   ├── romaji_variants.rs# 明示的な異綴り表（ヘボン/訓令・n/m・長音・促音・小書き分離）
+│   ├── learning.rs       # ユーザー学習辞書（確定したローマ字→日本語を優先・無効化可）
 │   ├── state.rs          # 入力状態機械 (Empty -> Composing -> Converting)
 │   ├── converter.rs      # ConversionEngine trait + FixedDummyEngine / LocalLlamaEngine
 │   ├── config.rs         # tsuzuri.toml / 環境変数ローダー（既定URL・モデル名なし）
@@ -60,6 +62,8 @@ Tsuzuri のコード内には **既定のエンドポイント URL・既定の�
    - `TSUZURI_API_KEY`: 認証が必要な場合の Bearer トークン（設定ファイルに直書きせず環境変数推奨。ログには出力しません）
    - `TSUZURI_TIMEOUT_MS`: HTTP タイムアウト（既定 `5000`）
    - `TSUZURI_ENTER_BEHAVIOR`: `convert_and_commit`（既定）または `commit_hiragana`
+   - `TSUZURI_LEARNING_ENABLED`: 学習辞書の有効/無効（`true` / `false`、既定 `true`）
+   - `TSUZURI_LEARNING_PATH`: 学習辞書の保存先パス（未指定時は OS のユーザーデータディレクトリ）
 
 > **未設定時の挙動**: `endpoint` または `model` が未設定の場合、起動ログにその旨を出力し、ネットワーク不要の `FixedDummy` エンジンにフォールバックします。
 >
@@ -100,10 +104,10 @@ cargo check --workspace --target x86_64-pc-windows-gnu
 2. メモ帳などの任意アプリにフォーカスを移し、ローマ字を入力します（例: `nihongo` → `Enter` で「日本語」、`tsuzuri` → `Space` で候補選択 → `Enter` で確定）。
 3. キー操作:
    - `半角/全角` または `Ctrl+Space` または `Alt+\``: 日本語入力 / 直接入力の切替
+   - `Tab` / `↑` / `↓`: 候補切替（`Composing` 中は重み付き格子 DP の3候補切替、`Converting` 中は変換候補切替）
    - `Space` / `変換`: 変換開始・次候補へ移動
-   - `↑` / `Shift+Tab`: 前候補へ移動
    - `Enter`: 変換して確定（`Composing` 時、`Shift+Enter` または `無変換` でひらがなのまま確定）
-   - `Esc`: 変換キャンセル → 入力破棄
+   - `Esc`: 確定取消・生ローマ字へ戻す（もう一度 `Esc` で入力破棄）
    - コンソールで `Ctrl+C`: フックを解除して終了
 
 ## 現状の制限・未実装事項

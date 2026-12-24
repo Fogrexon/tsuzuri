@@ -4,7 +4,9 @@ use std::process::ExitCode;
 
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
-use tsuzuri_core::{build_engine, ImeSession, InputFrontend, TsuzuriConfig};
+use tsuzuri_core::{
+    build_engine, build_learning_dictionary, ImeSession, InputFrontend, TsuzuriConfig,
+};
 use tsuzuri_win::simulator::SimulatorFrontend;
 
 #[cfg(windows)]
@@ -49,7 +51,9 @@ fn main() -> ExitCode {
                        TSUZURI_ENDPOINT        OpenAI-compatible base URL (no built-in default)\n\
                        TSUZURI_MODEL           Model ID served by the endpoint (no built-in default)\n\
                        TSUZURI_API_KEY         Optional Bearer token (never logged)\n\
-                       TSUZURI_ENTER_BEHAVIOR  convert_and_commit | commit_hiragana"
+                       TSUZURI_ENTER_BEHAVIOR  convert_and_commit | commit_hiragana\n\
+                       TSUZURI_LEARNING_ENABLED true | false (default: true)\n\
+                       TSUZURI_LEARNING_PATH   Custom path for learning.json"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -76,13 +80,17 @@ fn main() -> ExitCode {
         );
     }
 
+    let learning = build_learning_dictionary(&config);
+    let learning_enabled = learning.is_enabled();
     let mut session = ImeSession::new(engine)
         .with_enter_behavior(config.input.enter_behavior)
-        .with_max_candidates(config.input.max_candidates);
+        .with_max_candidates(config.input.max_candidates)
+        .with_learning_dictionary(learning);
 
     info!(
         engine = session.engine_name(),
         enter_behavior = ?config.input.enter_behavior,
+        learning_enabled = learning_enabled,
         "Tsuzuri session initialized"
     );
 
