@@ -5,6 +5,9 @@
 
 pub mod hook_policy;
 pub mod simulator;
+pub mod ui_layout;
 
+#[cfg(windows)]
+pub mod candidate_ui;
 #[cfg(windows)]
 pub mod win32_hook;

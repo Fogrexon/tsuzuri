@@ -19,8 +19,9 @@ use serde_json::json;
 /// own `SendInput` output back into itself.
 pub const TSUZURI_SENDINPUT_SIGNATURE: usize = 0x5453_5A52;
 
-/// Hook runtime options (all test features default to OFF for zero production overhead).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// Hook runtime options (all test features default to OFF for zero production overhead;
+/// the resident candidate popup UI defaults to ON on Windows).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookOptions {
     /// Test-only: accept external `LLKHF_INJECTED` keystrokes (default: `false`).
     /// Self-emitted `SendInput` events (`dwExtraInfo == TSUZURI_SENDINPUT_SIGNATURE`)
@@ -30,6 +31,26 @@ pub struct HookOptions {
     pub trace_enabled: bool,
     /// Optional file path for trace output (defaults to stderr when `trace_enabled == true`).
     pub trace_log_path: Option<PathBuf>,
+    /// Enable the resident Win32 candidate popup window (default: `true`; disable via `--no-ui`).
+    pub popup_ui_enabled: bool,
+}
+
+impl Default for HookOptions {
+    fn default() -> Self {
+        Self {
+            accept_injected: false,
+            trace_enabled: false,
+            trace_log_path: None,
+            popup_ui_enabled: true,
+        }
+    }
+}
+
+impl HookOptions {
+    pub fn with_popup_ui(mut self, enabled: bool) -> Self {
+        self.popup_ui_enabled = enabled;
+        self
+    }
 }
 
 /// Classification of a low-level keyboard hook event.

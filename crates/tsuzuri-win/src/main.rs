@@ -5,7 +5,8 @@ use std::process::ExitCode;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use tsuzuri_core::{
-    build_engine, build_learning_dictionary, ImeSession, InputFrontend, TsuzuriConfig,
+    build_engine, build_learning_dictionary, ImeSession, InputFrontend, SidecarManager,
+    TsuzuriConfig,
 };
 use tsuzuri_win::hook_policy::HookOptions;
 use tsuzuri_win::simulator::SimulatorFrontend;
@@ -22,6 +23,7 @@ fn main() -> ExitCode {
 
     let args: Vec<String> = env::args().skip(1).collect();
     let mut use_sim = false;
+    let mut no_ui = false;
     let mut config_path: Option<PathBuf> = None;
     let mut cli_accept_injected = false;
     let mut cli_trace = false;
@@ -31,6 +33,7 @@ fn main() -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--sim" => use_sim = true,
+            "--no-ui" => no_ui = true,
             "--test-accept-injected" => cli_accept_injected = true,
             "--test-trace" => cli_trace = true,
             "--test-trace-log" => {
@@ -62,6 +65,7 @@ fn main() -> ExitCode {
                      OPTIONS:\n\
                        --config <path>          Path to tsuzuri.toml (or set TSUZURI_CONFIG)\n\
                        --sim                    Run interactive stdin simulator instead of Windows hook\n\
+                       --no-ui                  Disable resident Win32 candidate popup window\n\
                        --test-accept-injected   [TEST ONLY] Accept external LLKHF_INJECTED keys (self SendInput stays excluded)\n\
                        --test-trace             [TEST ONLY] Emit JSONL hook/SendInput trace logs (default: OFF)\n\
                        --test-trace-log <path>  [TEST ONLY] Write JSONL trace logs to <path> (implies --test-trace)\n\
@@ -74,6 +78,12 @@ fn main() -> ExitCode {
                        TSUZURI_ENTER_BEHAVIOR       convert_and_commit | commit_hiragana\n\
                        TSUZURI_LEARNING_ENABLED     true | false (default: true)\n\
                        TSUZURI_LEARNING_PATH        Custom path for learning.json\n\
+                       TSUZURI_SIDECAR_ENABLED      1 | true to auto-start managed llama.cpp sidecar\n\
+                       TSUZURI_SIDECAR_BIN          Path to llama-server binary\n\
+                       TSUZURI_SIDECAR_MODEL_PATH   Local GGUF model path\n\
+                       TSUZURI_SIDECAR_MODEL_URL    Optional model download URL (if model_path missing)\n\
+                       TSUZURI_SIDECAR_MODEL_SHA256 Optional SHA-256 hex digest for model verification\n\
+                       TSUZURI_SIDECAR_PORT         Local port for managed sidecar\n\
                        TSUZURI_TEST_ACCEPT_INJECTED 1 | true to enable test injected mode (default: OFF)\n\
                        TSUZURI_TEST_TRACE           1 | true to enable JSONL key/SendInput trace (default: OFF)\n\
                        TSUZURI_TEST_TRACE_LOG       File path for JSONL trace log (implies trace ON)"
@@ -88,12 +98,41 @@ fn main() -> ExitCode {
         i += 1;
     }
 
-    let config = match TsuzuriConfig::load(config_path.as_deref()) {
+    let mut config = match TsuzuriConfig::load(config_path.as_deref()) {
         Ok(cfg) => cfg,
         Err(err) => {
             error!(error = %err, "failed to load configuration");
             return ExitCode::FAILURE;
         }
+    };
+
+    // Managed llama.cpp sidecar lifecycle (auto-download + startup + watchdog).
+    // Fails explicitly on download/checksum/startup error — never silently switches models.
+    let mut sidecar_mgr = if config.sidecar.enabled {
+        let mut mgr = SidecarManager::new(config.sidecar.clone());
+        match mgr.start() {
+            Ok(endpoint) => {
+                info!(
+                    status = %mgr.status(),
+                    endpoint = %endpoint,
+                    "managed llama.cpp sidecar is ready"
+                );
+                if config.engine.endpoint.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                    config.engine.endpoint = Some(endpoint);
+                }
+                Some(mgr)
+            }
+            Err(err) => {
+                error!(
+                    error = %err,
+                    status = %mgr.status(),
+                    "failed to start managed llama.cpp sidecar (stopping without silent model fallback)"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
     };
 
     let engine = build_engine(&config);
@@ -114,6 +153,7 @@ fn main() -> ExitCode {
         engine = session.engine_name(),
         enter_behavior = ?config.input.enter_behavior,
         learning_enabled = learning_enabled,
+        sidecar_status = ?sidecar_mgr.as_ref().map(|m| m.status().to_string()),
         "Tsuzuri session initialized"
     );
 
@@ -121,32 +161,43 @@ fn main() -> ExitCode {
         accept_injected: config.test.accept_injected || cli_accept_injected,
         trace_enabled: config.test.trace_enabled || cli_trace,
         trace_log_path: cli_trace_log.or_else(|| config.test.trace_log_path.clone()),
+        popup_ui_enabled: !no_ui,
     };
 
-    if use_sim {
+    let exit = if use_sim {
         let mut frontend = SimulatorFrontend;
         if let Err(err) = frontend.run(&mut session) {
             error!(error = %err, "simulator terminated with error");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
         }
-        return ExitCode::SUCCESS;
-    }
-
-    #[cfg(windows)]
-    {
-        let mut frontend = Win32HookFrontend::with_options(hook_options);
-        if let Err(err) = frontend.run(&mut session) {
-            error!(error = %err, "Win32HookFrontend failed");
-            return ExitCode::FAILURE;
+    } else {
+        #[cfg(windows)]
+        {
+            let mut frontend = Win32HookFrontend::with_options(hook_options);
+            if let Some(ref mgr) = sidecar_mgr {
+                frontend = frontend.with_sidecar_state(mgr.state_handle());
+            }
+            if let Err(err) = frontend.run(&mut session) {
+                error!(error = %err, "Win32HookFrontend failed");
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
         }
-        ExitCode::SUCCESS
-    }
 
-    #[cfg(not(windows))]
-    {
-        let _ = hook_options;
-        warn!("Win32 WH_KEYBOARD_LL + SendInput frontend is only available on Windows.");
-        info!("Run with `--sim` on Linux/macOS to test the core romaji->hiragana->conversion pipeline interactively.");
-        ExitCode::SUCCESS
+        #[cfg(not(windows))]
+        {
+            let _ = hook_options;
+            warn!("Win32 WH_KEYBOARD_LL + SendInput frontend is only available on Windows.");
+            info!("Run with `--sim` on Linux/macOS to test the core romaji->hiragana->conversion pipeline interactively.");
+            ExitCode::SUCCESS
+        }
+    };
+
+    if let Some(ref mut mgr) = sidecar_mgr {
+        mgr.stop();
     }
+    exit
 }

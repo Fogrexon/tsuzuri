@@ -20,11 +20,12 @@ use std::cell::RefCell;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use tracing::{debug, error, info, warn};
 use tsuzuri_core::{
     dispatch_key_event, CompositionView, FrontendError, ImeMode, ImePhase, ImeSession,
-    InputFrontend, KeyCode, KeyEvent, Modifiers, TextOutputSink,
+    InputFrontend, KeyCode, KeyEvent, Modifiers, SidecarState, TextOutputSink,
 };
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -41,6 +42,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN,
 };
 
+use crate::candidate_ui::Win32CandidateWindow;
 use crate::hook_policy::{
     evaluate_hook_event, HookOptions, HookTraceRecorder, SendInputStats,
     TSUZURI_SENDINPUT_SIGNATURE,
@@ -48,20 +50,39 @@ use crate::hook_policy::{
 
 type SharedTrace = Rc<RefCell<Option<HookTraceRecorder>>>;
 
-/// `TextOutputSink` backed by Win32 `SendInput(KEYEVENTF_UNICODE)` + stderr preedit preview.
+/// `TextOutputSink` backed by Win32 `SendInput(KEYEVENTF_UNICODE)` + resident
+/// non-activating Win32 candidate popup window + stderr fallback.
 pub struct Win32SendInputSink {
     trace: SharedTrace,
+    popup: Option<Win32CandidateWindow>,
+    sidecar_state: Option<Arc<Mutex<SidecarState>>>,
 }
 
 impl Win32SendInputSink {
     pub fn new() -> Self {
         Self {
             trace: Rc::new(RefCell::new(None)),
+            popup: None,
+            sidecar_state: None,
         }
     }
 
-    fn with_trace(trace: SharedTrace) -> Self {
-        Self { trace }
+    fn with_runtime(
+        trace: SharedTrace,
+        popup: Option<Win32CandidateWindow>,
+        sidecar_state: Option<Arc<Mutex<SidecarState>>>,
+    ) -> Self {
+        Self {
+            trace,
+            popup,
+            sidecar_state,
+        }
+    }
+
+    fn sidecar_status_text(&self) -> Option<String> {
+        self.sidecar_state
+            .as_ref()
+            .and_then(|st| st.lock().ok().map(|s| format!("sidecar: {s}")))
     }
 
     fn send_unicode_str(&self, text: &str) -> Result<SendInputStats, FrontendError> {
@@ -144,13 +165,18 @@ impl TextOutputSink for Win32SendInputSink {
     }
 
     fn update_composition(&mut self, view: &CompositionView) -> Result<(), FrontendError> {
+        if let Some(ref popup) = self.popup {
+            let sc = self.sidecar_status_text();
+            popup.update(view, sc.as_deref());
+        }
+
         let mode_label = match view.mode {
             ImeMode::Direct => "DIRECT",
             ImeMode::Hiragana => "あ",
         };
         match view.phase {
             ImePhase::Empty => {
-                eprintln!("[Tsuzuri:{mode_label}] (ready)");
+                debug!("[Tsuzuri:{mode_label}] (ready)");
             }
             ImePhase::Composing => {
                 if view.showing_raw_romaji {
@@ -200,6 +226,9 @@ impl TextOutputSink for Win32SendInputSink {
     }
 
     fn clear_composition(&mut self) -> Result<(), FrontendError> {
+        if let Some(ref popup) = self.popup {
+            popup.hide();
+        }
         debug!("composition cleared");
         Ok(())
     }
@@ -366,6 +395,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
 /// Low-level Windows keyboard hook frontend.
 pub struct Win32HookFrontend {
     options: HookOptions,
+    sidecar_state: Option<Arc<Mutex<SidecarState>>>,
 }
 
 impl Win32HookFrontend {
@@ -374,7 +404,15 @@ impl Win32HookFrontend {
     }
 
     pub fn with_options(options: HookOptions) -> Self {
-        Self { options }
+        Self {
+            options,
+            sidecar_state: None,
+        }
+    }
+
+    pub fn with_sidecar_state(mut self, state: Arc<Mutex<SidecarState>>) -> Self {
+        self.sidecar_state = Some(state);
+        self
     }
 }
 
@@ -427,10 +465,20 @@ impl InputFrontend for Win32HookFrontend {
             );
         }
 
+        let popup = if self.options.popup_ui_enabled {
+            Win32CandidateWindow::create()
+        } else {
+            None
+        };
+
         HOOK_STATE.with(|cell| {
             *cell.borrow_mut() = Some(HookRuntime {
                 session: session as *mut ImeSession,
-                sink: Win32SendInputSink::with_trace(Rc::clone(&shared_trace)),
+                sink: Win32SendInputSink::with_runtime(
+                    Rc::clone(&shared_trace),
+                    popup,
+                    self.sidecar_state.clone(),
+                ),
                 options: self.options.clone(),
                 trace: shared_trace,
             });
