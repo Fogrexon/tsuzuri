@@ -19,6 +19,14 @@ use serde_json::json;
 /// own `SendInput` output back into itself.
 pub const TSUZURI_SENDINPUT_SIGNATURE: usize = 0x5453_5A52;
 
+/// Fast-path check used at the very entry of `low_level_keyboard_proc` BEFORE
+/// borrowing `HOOK_STATE`, preventing synchronous `SendInput` re-entrancy from
+/// touching `RefCell`.
+#[inline]
+pub const fn is_self_sendinput_signature(extra_info: usize) -> bool {
+    extra_info == TSUZURI_SENDINPUT_SIGNATURE
+}
+
 /// Hook runtime options (all test features default to OFF for zero production overhead;
 /// the resident candidate popup UI defaults to ON on Windows).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,5 +437,163 @@ mod tests {
             last["summary"],
             "hook received keys=11 send_input_accepted=10 unicode_chars=5"
         );
+    }
+
+    #[test]
+    fn reentrant_sendinput_during_enter_commit_passes_through_without_refcell_panic() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use tsuzuri_core::{
+            dispatch_key_event, CompositionView, FixedDummyEngine, FrontendError, ImeSession,
+            KeyCode, KeyEvent, TextOutputSink,
+        };
+
+        // Simulates the exact Windows WH_KEYBOARD_LL + SendInput synchronous re-entrancy:
+        // outer hook holds RefCell::borrow_mut() across dispatch_key_event -> commit_text ->
+        // SendInput, which synchronously re-invokes the hook on the SAME thread.
+        struct SimRuntime {
+            session: ImeSession,
+            accept_injected: bool,
+            trace: HookTraceRecorder,
+            delivered_to_app: Rc<RefCell<String>>,
+        }
+
+        let delivered = Rc::new(RefCell::new(String::new()));
+        let hook_state = Rc::new(RefCell::new(SimRuntime {
+            session: ImeSession::new(Box::new(FixedDummyEngine::new())),
+            accept_injected: true,
+            trace: HookTraceRecorder::in_memory(),
+            delivered_to_app: Rc::clone(&delivered),
+        }));
+
+        fn simulated_hook_proc(
+            state: &Rc<RefCell<SimRuntime>>,
+            event: KeyEvent,
+            is_injected: bool,
+            extra_info: usize,
+            unicode_char: Option<char>,
+        ) -> bool {
+            // Layer 1: early self-signature fast-path before borrowing RefCell!
+            if is_self_sendinput_signature(extra_info) {
+                if let Some(ch) = unicode_char {
+                    // Passed through via CallNextHookEx -> reaches target app!
+                    if let Ok(rt) = state.try_borrow() {
+                        rt.delivered_to_app.borrow_mut().push(ch);
+                    }
+                }
+                return false;
+            }
+
+            // Layer 2: try_borrow_mut prevents panic even on unexpected unsigned re-entrancy!
+            let Ok(mut rt) = state.try_borrow_mut() else {
+                return false;
+            };
+
+            let decision = evaluate_hook_event(rt.accept_injected, is_injected, extra_info);
+            if !decision.should_process() {
+                return false;
+            }
+
+            let (seq, run_keys) = rt.trace.begin_received_key();
+
+            struct ReentrantSink {
+                state: Rc<RefCell<SimRuntime>>,
+                delivered: Rc<RefCell<String>>,
+                stats: Option<SendInputStats>,
+            }
+
+            impl TextOutputSink for ReentrantSink {
+                fn commit_text(&mut self, text: &str) -> Result<(), FrontendError> {
+                    let mut accepted = 0u32;
+                    for ch in text.chars() {
+                        // Synchronously re-enter the hook while outer RefCell is STILL borrowed!
+                        let swallowed = simulated_hook_proc(
+                            &self.state,
+                            KeyEvent::char('?'),
+                            true,
+                            TSUZURI_SENDINPUT_SIGNATURE,
+                            None,
+                        );
+                        assert!(
+                            !swallowed,
+                            "self-signed SendInput must pass through via CallNextHookEx"
+                        );
+                        // Also test an unexpected unsigned re-entrant event while borrowed: must not panic!
+                        let swallowed_unsigned = simulated_hook_proc(
+                            &self.state,
+                            KeyEvent::char('x'),
+                            true,
+                            0,
+                            None,
+                        );
+                        assert!(!swallowed_unsigned);
+
+                        self.delivered.borrow_mut().push(ch);
+                        accepted += 2; // keydown + keyup
+                    }
+                    self.stats = Some(SendInputStats {
+                        sent_events: accepted,
+                        accepted_events: accepted,
+                        unicode_chars: text.chars().count(),
+                    });
+                    Ok(())
+                }
+
+                fn update_composition(&mut self, _view: &CompositionView) -> Result<(), FrontendError> {
+                    Ok(())
+                }
+
+                fn clear_composition(&mut self) -> Result<(), FrontendError> {
+                    Ok(())
+                }
+            }
+
+            let mut sink = ReentrantSink {
+                state: Rc::clone(state),
+                delivered: Rc::clone(&rt.delivered_to_app),
+                stats: None,
+            };
+
+            let swallowed = dispatch_key_event(&mut rt.session, &mut sink, event).unwrap();
+            if let Some(stats) = sink.stats {
+                rt.trace.record_send_input(stats).unwrap();
+            }
+            rt.trace
+                .finish_received_key(
+                    seq,
+                    run_keys,
+                    0,
+                    0,
+                    0x10,
+                    extra_info,
+                    is_injected,
+                    decision,
+                    swallowed,
+                    event.code == KeyCode::Enter,
+                )
+                .unwrap();
+            swallowed
+        }
+
+        // Send "kakikukeko" + Enter as external injected events (dwExtraInfo = 0)
+        for ch in "kakikukeko".chars() {
+            assert!(simulated_hook_proc(&hook_state, KeyEvent::char(ch), true, 0, None));
+        }
+        assert!(simulated_hook_proc(
+            &hook_state,
+            KeyEvent::key(KeyCode::Enter),
+            true,
+            0,
+            None
+        ));
+
+        // Target app received "かきくけこ" without RefCell panic!
+        assert_eq!(*delivered.borrow(), "かきくけこ");
+        let rt = hook_state.borrow();
+        let c = rt.trace.counters();
+        assert_eq!(c.total_hook_received, 11);
+        assert_eq!(c.run_hook_received, 0);
+        assert_eq!(c.total_send_input_accepted, 10);
+        assert_eq!(c.total_unicode_chars, 5);
     }
 }

@@ -44,8 +44,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::candidate_ui::Win32CandidateWindow;
 use crate::hook_policy::{
-    evaluate_hook_event, HookOptions, HookTraceRecorder, SendInputStats,
-    TSUZURI_SENDINPUT_SIGNATURE,
+    evaluate_hook_event, is_self_sendinput_signature, HookOptions, HookTraceRecorder,
+    SendInputStats, TSUZURI_SENDINPUT_SIGNATURE,
 };
 
 type SharedTrace = Rc<RefCell<Option<HookTraceRecorder>>>;
@@ -131,9 +131,11 @@ impl Win32SendInputSink {
             unicode_chars,
         };
 
-        if let Some(ref mut recorder) = *self.trace.borrow_mut() {
-            if let Err(err) = recorder.record_send_input(stats) {
-                error!(error = %err, "failed to write SendInput trace record");
+        if let Ok(mut trace_guard) = self.trace.try_borrow_mut() {
+            if let Some(ref mut recorder) = *trace_guard {
+                if let Err(err) = recorder.record_send_input(stats) {
+                    error!(error = %err, "failed to write SendInput trace record");
+                }
             }
         }
 
@@ -325,11 +327,25 @@ unsafe extern "system" fn low_level_keyboard_proc(
         let msg = w_param as u32;
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
             let kb = &*(l_param as *const KBDLLHOOKSTRUCT);
-            let is_injected = (kb.flags & LLKHF_INJECTED) != 0;
             let extra_info = kb.dwExtraInfo;
 
+            // Fast-path BEFORE borrowing HOOK_STATE:
+            // SendInput(KEYEVENTF_UNICODE) re-enters WH_KEYBOARD_LL synchronously on the
+            // same thread while the outer hook frame still holds HOOK_STATE borrowed.
+            // Self-signed events MUST bypass HOOK_STATE and pass through via CallNextHookEx
+            // so committed Unicode text reaches the foreground app without RefCell panic.
+            if is_self_sendinput_signature(extra_info) {
+                return CallNextHookEx(null_mut(), n_code, w_param, l_param);
+            }
+
+            let is_injected = (kb.flags & LLKHF_INJECTED) != 0;
+
             let consumed = HOOK_STATE.with(|cell| {
-                let mut guard = cell.borrow_mut();
+                // Re-entrancy safety: never panic across `extern "system"` FFI if any
+                // synchronous callback re-enters while HOOK_STATE is already borrowed.
+                let Ok(mut guard) = cell.try_borrow_mut() else {
+                    return false;
+                };
                 let Some(rt) = guard.as_mut() else {
                     return false;
                 };
@@ -348,9 +364,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 // Test-only trace counter increment (zero overhead when trace is None).
                 let trace_seq = rt
                     .trace
-                    .borrow_mut()
-                    .as_mut()
-                    .map(|recorder| recorder.begin_received_key());
+                    .try_borrow_mut()
+                    .ok()
+                    .and_then(|mut g| g.as_mut().map(|recorder| recorder.begin_received_key()));
 
                 let session = &mut *rt.session;
                 let swallow = match dispatch_key_event(session, &mut rt.sink, event) {
@@ -362,20 +378,22 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 };
 
                 if let Some((seq, run_keys)) = trace_seq {
-                    if let Some(ref mut recorder) = *rt.trace.borrow_mut() {
-                        if let Err(err) = recorder.finish_received_key(
-                            seq,
-                            run_keys,
-                            kb.vkCode,
-                            kb.scanCode,
-                            kb.flags,
-                            extra_info,
-                            is_injected,
-                            decision,
-                            swallow,
-                            event.code == KeyCode::Enter,
-                        ) {
-                            error!(error = %err, "failed to write hook key trace record");
+                    if let Ok(mut trace_guard) = rt.trace.try_borrow_mut() {
+                        if let Some(ref mut recorder) = *trace_guard {
+                            if let Err(err) = recorder.finish_received_key(
+                                seq,
+                                run_keys,
+                                kb.vkCode,
+                                kb.scanCode,
+                                kb.flags,
+                                extra_info,
+                                is_injected,
+                                decision,
+                                swallow,
+                                event.code == KeyCode::Enter,
+                            ) {
+                                error!(error = %err, "failed to write hook key trace record");
+                            }
                         }
                     }
                 }

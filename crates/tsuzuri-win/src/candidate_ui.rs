@@ -73,7 +73,9 @@ unsafe extern "system" fn candidate_wnd_proc(
         let hdc = BeginPaint(hwnd, &mut ps);
         if !hdc.is_null() {
             CURRENT_MODEL.with(|cell| {
-                let guard = cell.borrow();
+                let Ok(guard) = cell.try_borrow() else {
+                    return;
+                };
                 let Some(model) = guard.as_ref() else {
                     return;
                 };
