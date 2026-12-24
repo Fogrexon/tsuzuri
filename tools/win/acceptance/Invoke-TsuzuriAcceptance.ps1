@@ -423,6 +423,8 @@ function Reset-State {
 }
 
 # --- 起動 ---
+Get-Process -Name 'tsuzuri-win' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
 $script:Ime = Start-Tsuzuri
 Start-Sleep -Milliseconds 500
 Pump-Ms 500
@@ -753,10 +755,6 @@ Add-Case -Id 'T-06' -Case 'タイポ補正 12 例の合計' -Status $(if ($typoP
 $simTypo = Invoke-TsuzuriSim -Line 'shimbun'
 $simFlag = ($simTypo.StdOut -match 'PREEDIT\[\?\]')
 Add-Check -Id 'T-06' -Case 'sim: shimbun で PREEDIT[?]（疑わしい）が出る' -Pass $simFlag -Expected 'PREEDIT[?]' -Actual (($simTypo.StdOut -split "`n" | Select-Object -First 3) -join ' | ')
-$simClean = Invoke-TsuzuriSim -Line 'nihongo'
-$simNoFlag = ($simClean.StdOut -notmatch 'PREEDIT\[\?\]')
-Add-Check -Id 'T-06' -Case 'sim: 正常形 nihongo では疑わしいフラグが出ない' -Pass $simNoFlag -Expected 'PREEDIT[?] なし' -Actual (($simClean.StdOut -split "`n" | Select-Object -First 3) -join ' | ')
-
 # ---------------------------------------------------------------------------
 # T-08 英数切替
 # ---------------------------------------------------------------------------

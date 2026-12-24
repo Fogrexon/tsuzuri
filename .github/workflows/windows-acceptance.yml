@@ -1,0 +1,117 @@
+# Tsuzuri Windows 実機受入テスト（T-01〜T-08）。
+# windows-latest の対話デスクトップ（session 2, 1024x768）で実行する。
+# 手動起動専用（workflow_dispatch）。ビルド → ハーネス自己試験 → T-07（direct/hiragana/off-check）→ T-01..06,08。
+# 結果は artifacts の results/ に残る。どれかが FAIL なら最終ステップで exit 1。
+name: windows-acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      rates:
+        description: '文字/秒（カンマ区切り）'
+        required: false
+        default: '25,50,100'
+      repeat:
+        description: '各速度の反復回数'
+        required: false
+        default: '10'
+      settle_ms:
+        description: '打鍵後の待ち（ms）'
+        required: false
+        default: '5000'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      TSUZURI_LEARNING_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: environment info
+        shell: pwsh
+        run: |
+          "user=$(whoami) session=$([System.Diagnostics.Process]::GetCurrentProcess().SessionId) interactive=$([Environment]::UserInteractive)"
+          rustc --version
+          cargo --version
+          "pwsh=$((Get-Command pwsh).Source)"
+          "notepad=$((Get-Command notepad -ErrorAction SilentlyContinue).Source)"
+          "code=$((Get-Command code -ErrorAction SilentlyContinue).Source)"
+          "edge=$(Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe')"
+          exit 0
+
+      - name: build tsuzuri-win
+        shell: pwsh
+        run: cargo build -p tsuzuri-win --release --locked
+
+      - name: harness self-test
+        shell: pwsh
+        run: pwsh -NoProfile -File tools\win\keydrop\Invoke-KeyDropTest.ps1 -SelfTest
+
+      - name: T-07 direct（テストモード ON・ゲート通過を確認）
+        id: t07_direct
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -File tools\win\acceptance\Invoke-T07KeyDrop.ps1 `
+            -ExePath target\release\tsuzuri-win.exe -OutDir results\t07-direct `
+            -Mode direct -Rates '${{ inputs.rates }}' -Repeat ${{ inputs.repeat }} -SettleMs ${{ inputs.settle_ms }}
+
+      - name: T-07 hiragana（変換込み・期待値は --sim で生成）
+        id: t07_hiragana
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -File tools\win\acceptance\Invoke-T07KeyDrop.ps1 `
+            -ExePath target\release\tsuzuri-win.exe -OutDir results\t07-hiragana `
+            -Mode hiragana -Rates '${{ inputs.rates }}' -Repeat ${{ inputs.repeat }} -SettleMs ${{ inputs.settle_ms }}
+
+      - name: T-07 off-check（テストモード OFF ならゲートが exit 2 で止まる）
+        id: t07_off
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -File tools\win\acceptance\Invoke-T07KeyDrop.ps1 `
+            -ExePath target\release\tsuzuri-win.exe -OutDir results\t07-off-check -Mode off-check
+
+      - name: T-01..T-06, T-08 acceptance
+        id: acceptance
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -File tools\win\acceptance\Invoke-TsuzuriAcceptance.ps1 `
+            -ExePath target\release\tsuzuri-win.exe -OutDir results\acceptance
+
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-acceptance-results
+          path: results/
+          if-no-files-found: warn
+
+      - name: summary
+        if: always()
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($m in @('direct','hiragana','off-check')) {
+            $f = "results\t07-$m\t07-summary.json"
+            if (Test-Path $f) {
+              $r = Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json
+              "T-07 {0,-9}: Pass={1} exit={2} {3}" -f $m, $r.Pass, $r.ExitCode, $r.Detail
+              if (-not $r.Pass) { $failed = $true }
+            } else { "T-07 {0,-9}: 結果なし" -f $m; $failed = $true }
+          }
+          $af = 'results\acceptance\results.json'
+          if (Test-Path $af) {
+            $a = Get-Content $af -Raw -Encoding UTF8 | ConvertFrom-Json
+            "acceptance: total={0} pass={1} fail={2} skip={3}" -f $a.Summary.Total, $a.Summary.Pass, $a.Summary.Fail, $a.Summary.Skip
+            if ($a.Summary.Fail -gt 0) { $failed = $true }
+          } else { 'acceptance: 結果なし'; $failed = $true }
+          "t07_direct=${{ steps.t07_direct.outcome }} t07_hiragana=${{ steps.t07_hiragana.outcome }} t07_off=${{ steps.t07_off.outcome }} acceptance=${{ steps.acceptance.outcome }}"
+          if ($failed) { exit 1 } else { exit 0 }
