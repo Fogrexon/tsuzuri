@@ -28,7 +28,11 @@ param(
     # 指定すると OpenAI 互換スタブ等を TSUZURI_ENDPOINT / TSUZURI_MODEL に設定して実行
     # （--sim の期待値生成と IME の両方に効かせる。未指定なら FixedDummy）
     [string]$LlmBaseUrl = '',
-    [string]$LlmModel = ''
+    [string]$LlmModel = '',
+    # 指定すると同梱の stub_openai_server.py を python で起動して LlmBaseUrl/LlmModel を自動設定し、
+    # 終了時に止める（T-07 の「LLM 変換待ちを挟む」条件用）
+    [string]$StubPort = '',
+    [int]$StubDelayMs = 200
 )
 
 Set-StrictMode -Version Latest
@@ -97,6 +101,39 @@ $env:TSUZURI_LEARNING_ENABLED = 'false'
 foreach ($name in @('TSUZURI_ENDPOINT', 'TSUZURI_MODEL', 'TSUZURI_PROMPT_FORMAT', 'TSUZURI_ENTER_BEHAVIOR', 'TSUZURI_CONFIG')) {
     Remove-Item -Path ("Env:" + $name) -ErrorAction SilentlyContinue
 }
+$script:StubProc = $null
+
+function Stop-Stub {
+    if ($script:StubProc -and -not $script:StubProc.HasExited) {
+        Stop-Process -Id $script:StubProc.Id -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($StubPort) {
+    if (-not $LlmBaseUrl) { $LlmBaseUrl = "http://127.0.0.1:$StubPort" }
+    if (-not $LlmModel) { $LlmModel = 'stub-echo' }
+    if ($EngineLabel -eq 'fixed-dummy') { $EngineLabel = 'local-llm' }
+    $stubScript = Join-Path $PSScriptRoot 'stub_openai_server.py'
+    $stubLog = Join-Path $script:OutDir 'stub-openai.log'
+    $stubOut = Join-Path $script:OutDir 'stub-out.log'
+    $stubErr = Join-Path $script:OutDir 'stub-err.log'
+    $script:StubProc = Start-Process -FilePath 'python' -ArgumentList @($stubScript, $StubPort, [string]$StubDelayMs, $stubLog) `
+        -PassThru -WindowStyle Hidden -RedirectStandardOutput $stubOut -RedirectStandardError $stubErr
+    $ready = $false
+    for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
+        Start-Sleep -Milliseconds 200
+        try {
+            $r = Invoke-WebRequest -Uri ($LlmBaseUrl + '/v1/models') -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+            $ready = ($r.StatusCode -eq 200)
+        }
+        catch { }
+    }
+    if (-not $ready) {
+        Write-Host 'stub OpenAI サーバが起動しない'
+        Stop-Stub
+        exit 2
+    }
+}
 if ($LlmBaseUrl) { $env:TSUZURI_ENDPOINT = $LlmBaseUrl }
 if ($LlmModel) { $env:TSUZURI_MODEL = $LlmModel }
 
@@ -148,6 +185,7 @@ else {
             $result.ExitCode = 2
             $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $script:OutDir 't07-summary.json') -Encoding UTF8
             Write-Host $result.Detail
+            Stop-Stub
             exit 2
         }
         $expected = $m[$m.Count - 1].Groups[1].Value.Trim()
@@ -202,4 +240,5 @@ if ($result.Contains('StderrTail') -and $result.StderrTail) {
     Write-Host '--- tsuzuri stderr tail ---'
     Write-Host $result.StderrTail
 }
+Stop-Stub
 if ($result.Pass) { exit 0 } elseif ($result.ExitCode -eq 2) { exit 2 } else { exit 1 }
