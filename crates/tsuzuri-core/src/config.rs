@@ -19,6 +19,7 @@ use crate::converter::{
     ConversionEngine, FixedDummyEngine, LocalLlamaEngine, OpenAiCompatibleConfig, PromptFormat,
 };
 use crate::learning::{default_learning_dict_path, LearningDictionary};
+use crate::sidecar::SidecarConfig;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -54,6 +55,7 @@ pub struct TsuzuriConfig {
     pub engine: EngineConfig,
     pub input: InputConfig,
     pub learning: LearningConfig,
+    pub sidecar: SidecarConfig,
     pub test: TestHookConfig,
 }
 
@@ -288,6 +290,45 @@ impl TsuzuriConfig {
             if !trimmed.is_empty() {
                 self.test.trace_log_path = Some(PathBuf::from(trimmed));
                 self.test.trace_enabled = true;
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_SIDECAR_ENABLED") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => self.sidecar.enabled = true,
+                "0" | "false" | "no" | "off" => self.sidecar.enabled = false,
+                _ => {}
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_SIDECAR_BIN") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.sidecar.binary_path = Some(PathBuf::from(trimmed));
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_SIDECAR_MODEL_PATH") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.sidecar.model_path = Some(PathBuf::from(trimmed));
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_SIDECAR_MODEL_URL") {
+            if let Some(clean) = non_empty(Some(v)) {
+                self.sidecar.model_download_url = Some(clean);
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_SIDECAR_MODEL_SHA256") {
+            if let Some(clean) = non_empty(Some(v)) {
+                self.sidecar.model_sha256 = Some(clean);
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_SIDECAR_HOST") {
+            if let Some(clean) = non_empty(Some(v)) {
+                self.sidecar.host = clean;
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_SIDECAR_PORT") {
+            if let Ok(parsed) = v.trim().parse::<u16>() {
+                self.sidecar.port = parsed;
             }
         }
     }

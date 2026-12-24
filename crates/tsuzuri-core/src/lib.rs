@@ -12,11 +12,16 @@ pub mod frontend;
 pub mod learning;
 pub mod romaji;
 pub mod romaji_variants;
+pub mod sidecar;
 pub mod state;
 
 pub use config::{
     build_engine, build_learning_dictionary, is_remote_endpoint, ConfigError, EngineConfig,
     EnterBehavior, InputConfig, LearningConfig, TestHookConfig, TsuzuriConfig,
+};
+pub use sidecar::{
+    compute_file_sha256, ensure_model_ready, SidecarConfig, SidecarError, SidecarManager,
+    SidecarState,
 };
 pub use converter::{
     build_jinen_zenz_prompt, normalize_completions_url, normalize_endpoint_url,
