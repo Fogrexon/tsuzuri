@@ -1,0 +1,90 @@
+# キー取りこぼし試験の CI 雛形。
+#
+# 状態: 未実行（このワークフローをまだ一度も流していない）。
+# - 既定では「ハーネスの自己試験」と「実行計画の表示」だけを回す。アプリ不要・失敗リスク小。
+# - 入力試験（input ジョブ）は run_input=true を明示したときだけ動く。
+#   windows-latest に対話デスクトップがあるか未検証のため、既定では無効にしてある。
+#   実機検証が済んだら既定を true に上げる。
+#
+# 使い方: Actions タブ → keydrop-harness → Run workflow
+
+name: keydrop-harness
+
+on:
+  workflow_dispatch:
+    inputs:
+      rates:
+        description: '文字/秒（カンマ区切り。0 はバースト）'
+        required: false
+        default: '25,50,100'
+      repeat:
+        description: '各速度の反復回数'
+        required: false
+        default: '10'
+      run_input:
+        description: '入力試験も実行する（対話デスクトップが必要 / 未検証）'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    name: harness self-test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PowerShell version
+        shell: pwsh
+        run: $PSVersionTable | Out-String
+
+      - name: Self-test（Windows API を触らない）
+        shell: pwsh
+        run: ./tools/win/keydrop/Invoke-KeyDropTest.ps1 -SelfTest
+
+      - name: DryRun（計画の表示）
+        shell: pwsh
+        run: |
+          ./tools/win/keydrop/Invoke-KeyDropTest.ps1 -DryRun `
+            -Rates '${{ inputs.rates }}' -Repeat ${{ inputs.repeat }}
+
+  input:
+    name: key drop test (interactive)
+    needs: harness
+    if: ${{ inputs.run_input == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Tsuzuri 本体はここでは起動しない（配布物・パススルーモードの用意が前提）。
+      # 実機検証が済んだら、ビルドと起動のステップをここに足す。
+      - name: 前提の確認（対話デスクトップ・STA）
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen
+          if (-not $screen) { throw '対話デスクトップがありません' }
+          "screen: $($screen.Bounds.Width)x$($screen.Bounds.Height)"
+          "session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId)"
+
+      - name: キー取りこぼし試験（テスト用エディタ）
+        shell: powershell
+        run: |
+          powershell.exe -STA -NoProfile -File ./tools/win/keydrop/Invoke-KeyDropTest.ps1 `
+            -Target self -Rates '${{ inputs.rates }}' -Repeat ${{ inputs.repeat }} `
+            -OutDir ./keydrop-results
+
+      - name: 結果を保存
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keydrop-results
+          path: keydrop-results/
+          if-no-files-found: warn
