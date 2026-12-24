@@ -22,7 +22,13 @@ param(
     [string]$Rates = '25,50,100',
     [int]$Repeat = 10,
     [int]$SettleMs = 5000,
-    [string]$HookPattern = 'hook received keys=(\d+)'
+    [string]$HookPattern = 'hook received keys=(\d+)',
+    # エンジンのラベル（ハーネス -Engine に渡す記録用）
+    [string]$EngineLabel = 'fixed-dummy',
+    # 指定すると OpenAI 互換スタブ等を TSUZURI_ENDPOINT / TSUZURI_MODEL に設定して実行
+    # （--sim の期待値生成と IME の両方に効かせる。未指定なら FixedDummy）
+    [string]$LlmBaseUrl = '',
+    [string]$LlmModel = ''
 )
 
 Set-StrictMode -Version Latest
@@ -91,9 +97,13 @@ $env:TSUZURI_LEARNING_ENABLED = 'false'
 foreach ($name in @('TSUZURI_ENDPOINT', 'TSUZURI_MODEL', 'TSUZURI_PROMPT_FORMAT', 'TSUZURI_ENTER_BEHAVIOR', 'TSUZURI_CONFIG')) {
     Remove-Item -Path ("Env:" + $name) -ErrorAction SilentlyContinue
 }
+if ($LlmBaseUrl) { $env:TSUZURI_ENDPOINT = $LlmBaseUrl }
+if ($LlmModel) { $env:TSUZURI_MODEL = $LlmModel }
 
 $result = [ordered]@{
     Mode        = $Mode
+    Engine      = $EngineLabel
+    LlmBaseUrl  = $LlmBaseUrl
     Timestamp   = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
     ExePath     = $script:Exe
     Commit      = $env:GITHUB_SHA
@@ -156,6 +166,7 @@ else {
     $harnessOut = Join-Path $script:OutDir 'harness'
     $hArgs = @(
         '-Target', 'self', '-SendMode', 'vk', '-ImeMode', $Mode,
+        '-Engine', $EngineLabel,
         '-Rates', $Rates, '-Repeat', [string]$Repeat, '-SettleMs', [string]$SettleMs,
         '-OutDir', $harnessOut, '-AppLog', $script:TracePath, '-HookPattern', $HookPattern
     )

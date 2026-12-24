@@ -70,6 +70,46 @@ jobs:
             -ExePath target\release\tsuzuri-win.exe -OutDir results\t07-hiragana `
             -Mode hiragana -Rates '${{ inputs.rates }}' -Repeat ${{ inputs.repeat }} -SettleMs ${{ inputs.settle_ms }}
 
+      - name: Set up Python (stub OpenAI server for LLM-latency condition)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: start stub OpenAI server（200ms 遅延・読みをそのまま返す）
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path results -Force | Out-Null
+          $stub = Start-Process -FilePath python -ArgumentList 'tools\win\acceptance\stub_openai_server.py','18080','200','results\stub-openai.log' `
+            -PassThru -WindowStyle Hidden -RedirectStandardError results\stub-err.log -RedirectStandardOutput results\stub-out.log
+          $stub.Id | Set-Content results\stub.pid
+          $ok = $false
+          for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+            Start-Sleep -Milliseconds 200
+            try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:18080/v1/models' -UseBasicParsing -TimeoutSec 2; $ok = ($r.StatusCode -eq 200) } catch { }
+          }
+          if (-not $ok) { throw 'stub server did not start' }
+          "stub server ready (pid=$($stub.Id))"
+
+      - name: T-07 hiragana + stub LLM（変換待ち 200ms 込み）
+        id: t07_llm
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -File tools\win\acceptance\Invoke-T07KeyDrop.ps1 `
+            -ExePath target\release\tsuzuri-win.exe -OutDir results\t07-hiragana-llm `
+            -Mode hiragana -EngineLabel local-llm -LlmBaseUrl 'http://127.0.0.1:18080' -LlmModel 'stub-echo' `
+            -Rates '${{ inputs.rates }}' -Repeat ${{ inputs.repeat }} -SettleMs ${{ inputs.settle_ms }}
+
+      - name: stop stub server
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path results\stub.pid) {
+            $srvId = [int](Get-Content results\stub.pid)
+            Stop-Process -Id $srvId -Force -ErrorAction SilentlyContinue
+          }
+          exit 0
+
       - name: T-07 off-check（テストモード OFF ならゲートが exit 2 で止まる）
         id: t07_off
         continue-on-error: true
@@ -99,7 +139,7 @@ jobs:
         shell: pwsh
         run: |
           $failed = $false
-          foreach ($m in @('direct','hiragana','off-check')) {
+          foreach ($m in @('direct','hiragana','hiragana-llm','off-check')) {
             $f = "results\t07-$m\t07-summary.json"
             if (Test-Path $f) {
               $r = Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -113,5 +153,5 @@ jobs:
             "acceptance: total={0} pass={1} fail={2} skip={3}" -f $a.Summary.Total, $a.Summary.Pass, $a.Summary.Fail, $a.Summary.Skip
             if ($a.Summary.Fail -gt 0) { $failed = $true }
           } else { 'acceptance: 結果なし'; $failed = $true }
-          "t07_direct=${{ steps.t07_direct.outcome }} t07_hiragana=${{ steps.t07_hiragana.outcome }} t07_off=${{ steps.t07_off.outcome }} acceptance=${{ steps.acceptance.outcome }}"
+          "t07_direct=${{ steps.t07_direct.outcome }} t07_hiragana=${{ steps.t07_hiragana.outcome }} t07_llm=${{ steps.t07_llm.outcome }} t07_off=${{ steps.t07_off.outcome }} acceptance=${{ steps.acceptance.outcome }}"
           if ($failed) { exit 1 } else { exit 0 }

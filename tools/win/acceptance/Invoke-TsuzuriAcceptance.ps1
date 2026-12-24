@@ -544,12 +544,14 @@ Add-Check -Id 'T-03' -Case '↑→Enter は末尾候補を確定' -Pass $commit3
 # 構成中（変換前）の Tab / Shift+Tab による候補切替
 Reset-State
 Send-Text 'kya'
-$comp1 = Wait-StderrMatch -Pattern '\(Tab/↑↓: \[1:[^\]]+\] 2:[^\]]+\] 3:[^\]]+\)' -TimeoutMs 2000
+$comp1 = Wait-StderrLiteral -Text '(Tab/↑↓: [1:きゃ]' -TimeoutMs 2000
 Send-VkTap -Vk 0x09   # Tab → 2 番目
-$comp2 = Wait-StderrMatch -Pattern '\(Tab/↑↓: 1:[^\]]+ \[2:[^\]]+\] 3:[^\]]+\)' -TimeoutMs 2000
+$comp2 = Wait-StderrMatch -Pattern '\(Tab/↑↓: 1:[^ ]+ \[2:[^\]]+\] 3:[^)]+\)' -TimeoutMs 2000
 Send-VkTap -Vk 0x09 -Modifiers @(0x10)   # Shift+Tab → 1 番目へ
-$comp3 = Wait-StderrMatch -Pattern '\(Tab/↑↓: \[1:[^\]]+\] 2:[^\]]+\] 3:[^\]]+\)' -TimeoutMs 2000
-Add-Check -Id 'T-03' -Case '構成中も Tab / Shift+Tab で 3 候補を巡回' -Pass ($comp1 -and $comp2 -and $comp3) -Expected '[1]→[2]→[1]' -Actual (Get-StderrChunk)
+$comp3 = Wait-StderrLiteral -Text '(Tab/↑↓: [1:きゃ]' -TimeoutMs 2000
+# 選択の印 [n:...] の位置で判定する（非選択は括弧なし）
+$compDetail = if ($comp1 -and $comp2 -and $comp3) { '[1]→[2]→[1]' } else { ("comp1={0} comp2={1} comp3={2}" -f $comp1, $comp2, $comp3) }
+Add-Check -Id 'T-03' -Case '構成中も Tab / Shift+Tab で 3 候補を巡回' -Pass ($comp1 -and $comp2 -and $comp3) -Expected '[1]→[2]→[1]' -Actual $compDetail
 
 # ---------------------------------------------------------------------------
 # T-04 Esc で確定取消
@@ -574,10 +576,12 @@ Send-VkTap -Vk 0x1B
 [void](Wait-StderrLiteral -Text '[Tsuzuri:あ:RAW] nihongo')
 Send-VkTap -Vk 0x1B   # 2 回目で入力破棄
 Pump-Ms 200
-Reset-Editor
-Send-VkTap -Vk 0x0D   # 破棄後に Enter → 何も出ない
+$emptyAfterDiscard = ($script:Box.Text -eq '')
+Send-VkTap -Vk 0x0D   # 破棄後の Enter は素通し（複数行 TextBox では改行のみ）
 Pump-Ms 400
-Add-Check -Id 'T-04' -Case 'Esc 2 回で入力破棄・アプリに残らない' -Pass ($script:Box.Text -eq '') -Expected '' -Actual $script:Box.Text
+$noConverted = ($script:Box.Text -notmatch '日本語|にほんご|nihongo')
+$actualText = ($script:Box.Text -replace "`r", '\r' -replace "`n", '\n')
+Add-Check -Id 'T-04' -Case 'Esc 2 回で入力破棄・変換後がアプリに残らない' -Pass ($emptyAfterDiscard -and $noConverted) -Expected '空（改行のみ可）' -Actual $actualText
 
 # Backspace で Converting → Composing に戻る
 Reset-State
