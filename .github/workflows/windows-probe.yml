@@ -29,7 +29,8 @@ jobs:
           "edge=$(Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe')"
           Add-Type -AssemblyName System.Windows.Forms
           "screen=$([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width)x$([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)"
-          query session 2>&1 | Out-String
+          (query session 2>&1 | Out-String)
+          exit 0
 
       - name: build tsuzuri-win
         shell: pwsh
