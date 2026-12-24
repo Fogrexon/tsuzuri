@@ -3,9 +3,12 @@
   Tsuzuri（つづり）高速入力のキー取りこぼし試験ハーネス（Windows 用）。
 
 .DESCRIPTION
-  ローマ字 200 文字を指定速度で SendInput(KEYEVENTF_UNICODE) で送り、
+  ローマ字 200 文字を指定速度で SendInput で送り（既定は仮想キー、`-SendMode unicode` も可）、
   受け側（テスト用エディタ／メモ帳／VSCode／ブラウザ）から読み戻して差分を取る。
   判定は docs/TESTS.md 2.3、切り分けは 2.6 に従う。
+
+  Tsuzuri 側は試験用の注入受理モードで起動しておく（既定 OFF）:
+    tsuzuri-win.exe --test-accept-injected --test-trace-log .\tsuzuri-trace.jsonl
 
   使い方の例:
     # まず Windows 非依存の自己試験（どこでも動く）
@@ -15,15 +18,17 @@
     pwsh -NoProfile -File Invoke-KeyDropTest.ps1 -DryRun
 
     # テスト用エディタへ 25/50/100 文字/秒 × 10 反復（要 STA・対話デスクトップ）
-    powershell.exe -STA -NoProfile -File Invoke-KeyDropTest.ps1 -Target self -Repeat 10
+    powershell.exe -STA -NoProfile -File Invoke-KeyDropTest.ps1 -Target self -Repeat 10 `
+        -AppLog .\tsuzuri-trace.jsonl -HookPattern 'hook received keys=(\d+)'
 
     # メモ帳へ（ウィンドウタイトルで指定）
     powershell.exe -STA -NoProfile -File Invoke-KeyDropTest.ps1 -Target notepad -WindowTitle 'メモ帳|Notepad'
 
   注意:
-    - パススルー（変換しない）計測経路が Tsuzuri 側に必要。無い場合、受信文字は
-      変換後のひらがな/漢字になり、送信したローマ字と直接は比べられない。
-      その場合はアプリの入力トレースログとの突合を主判定にする（docs/TESTS.md 2.9）。
+    - Hiragana モードでは受信文字列は変換後になり、送信したローマ字と直接は比べられない。
+      Direct モード（Ctrl+Space で手動切替、-ImeMode direct）なら文字列をそのまま比較できる。
+      Hiragana では -ExpectedFile に変換後の期待文字列を渡すか、-AppLog のトレースと突合する。
+    - 実行前に妥当性ゲートで「注入が処理されているか」を確かめ、満たさなければ exit 2 で止まる。
     - 管理者権限で動くウィンドウには UIPI で入力が届かない。非管理者で実行する。
 #>
 
@@ -39,10 +44,11 @@ param(
     [ValidateSet('fixed-dummy', 'local-llm')]
     [string]$Engine = 'fixed-dummy',
 
-    # unicode: KEYEVENTF_UNICODE（指定どおりの送り方）
-    # vk     : 通常の仮想キー＋必要なら Shift（実機の打鍵に近い。フックは VK_PACKET を見ない）
+    # vk     : 通常の仮想キー＋必要なら Shift（実打鍵に近く、フックが処理する。既定）
+    # unicode: KEYEVENTF_UNICODE（フックには VK_PACKET で届き translate_vk の対象外。
+    #          「アプリに文字が届くか」の確認用）
     [ValidateSet('unicode', 'vk')]
-    [string]$SendMode = 'unicode',
+    [string]$SendMode = 'vk',
 
     # 文字/秒。カンマ区切り（例 '25,50,100'）。0 は「間隔なしのバースト」。
     # -File で起動すると配列がそのまま文字列で来るため、自前で分解する。
@@ -294,6 +300,38 @@ function Send-ReturnKey {
     return [pscustomobject]@{ Sent = 2; Accepted = [int]$accepted }
 }
 
+function Send-VkAll {
+    <#
+      文字列全体を 1 回の SendInput で仮想キーとして送る（バースト用）。
+      戻り値は Sent / Accepted。
+    #>
+    param([string]$Text)
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($ch in $Text.ToCharArray()) {
+        $scan = [int][KeyDropNative]::VkKeyScan($ch)
+        if ($scan -lt 0) {
+            $list.Add([KeyDropNative]::UnicodeKey($ch, $false))
+            $list.Add([KeyDropNative]::UnicodeKey($ch, $true))
+            continue
+        }
+        $vk = [uint16]($scan -band 0xFF)
+        if ((($scan -shr 8) -band 0x01) -eq 1) {
+            $list.Add([KeyDropNative]::VirtualKey([uint16]0x10, $false))
+            $list.Add([KeyDropNative]::VirtualKey($vk, $false))
+            $list.Add([KeyDropNative]::VirtualKey($vk, $true))
+            $list.Add([KeyDropNative]::VirtualKey([uint16]0x10, $true))
+        }
+        else {
+            $list.Add([KeyDropNative]::VirtualKey($vk, $false))
+            $list.Add([KeyDropNative]::VirtualKey($vk, $true))
+        }
+    }
+    $arr = $list.ToArray()
+    $size = [System.Runtime.InteropServices.Marshal]::SizeOf([type][KeyDropNative+INPUT])
+    $accepted = [KeyDropNative]::SendInput([uint32]$arr.Length, [KeyDropNative+INPUT[]]$arr, $size)
+    return [pscustomobject]@{ Sent = $arr.Length; Accepted = [int]$accepted }
+}
+
 function Send-CtrlKey {
     param([ushort]$Vk)
     $inputs = @(
@@ -423,6 +461,8 @@ function Invoke-KeyDropRun {
         [int]$PollMs = 100,
         # 打鍵後に Enter を送るか（Tsuzuri は Enter で確定してアプリへ出す）
         [string]$CommitKey = 'enter',
+        # バースト送信の実体（未指定なら Unicode 送信）
+        [scriptblock]$SendAll = $null,
         # 間隔 0 のバースト: 1 回の SendInput に全イベントを詰める
         [switch]$SingleCall
     )
@@ -442,7 +482,7 @@ function Invoke-KeyDropRun {
     $index = 0
     if ($SingleCall) {
         $timestamps.Add(0.0)
-        $outcome = Send-UnicodeAll -Text $Text
+        if ($SendAll) { $outcome = & $SendAll $Text } else { $outcome = Send-UnicodeAll -Text $Text }
         $accepted = $outcome.Accepted
         $sentEvents = $outcome.Sent
     }
@@ -624,8 +664,10 @@ $sendOne = $null
 $readText = $null
 $resetText = $null
 
+$sendAll = $null
 if ($SendMode -eq 'vk') {
     $sendOne = { param($c) Send-VkChar -Char $c }
+    $sendAll = { param($t) Send-VkAll -Text $t }
 }
 else {
     $sendOne = { param($c) Send-UnicodeBurst -Char $c }
@@ -677,8 +719,10 @@ if (-not $SkipSmokeCheck) {
         if ($probeText.Trim() -ceq $probe) {
             Write-Host '測定不能: 素のローマ字がそのまま出ている。'
             Write-Host '  SendInput の注入キー（LLKHF_INJECTED）を Tsuzuri が無視しているため、このままでは何も測れない。'
-            Write-Host '  docs/TESTS.md 2.8 の前提（注入キーを処理する試験モード）を確認する。'
+            Write-Host '  Tsuzuri を --test-accept-injected --test-trace-log <path> 付きで起動しているか確認する（既定 OFF）。'
+            Write-Host '  送り方は -SendMode vk（Unicode 注入はフックに届いても translate_vk の対象外）。'
             Write-Host '  Direct モード（素通し）で測るなら -ImeMode direct を付ける。'
+            Write-Host '  詳細: docs/TESTS.md 2.8'
             exit 2
         }
         $smokeLine = "OK hiragana（'$probe' → '$probeText'）"
@@ -703,7 +747,7 @@ foreach ($rate in $rateValues) {
         $logFrom = Get-LogLength -Path $AppLog
         $run = Invoke-KeyDropRun -Text $corpus -CharsPerSecond $rate -SendOne $sendOne `
             -ReadText $readText -ResetText $resetText -SettleMs $SettleMs -PollMs $pollMs `
-            -CommitKey $CommitKey -SingleCall:($rate -le 0)
+            -CommitKey $CommitKey -SendAll $sendAll -SingleCall:($rate -le 0)
 
         $diff = Compare-KeyDropText -Expected $expected -Actual $run.Received
         $hookCount = Get-HookCountFromLog -Path $AppLog -Pattern $HookPattern -From $logFrom

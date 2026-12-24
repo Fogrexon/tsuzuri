@@ -85,14 +85,16 @@ T-01〜T-06, T-08 は SPEC 5.1 / 3.3 の受け入れ確認。T-07 が本計画�
 | 系統 | 取得元 | 何が分かるか |
 |---|---|---|
 | 送信側 | `SendInput` の戻り値（挿入された `INPUT` 数） | OS が受け付けたか。フックに届く前の欠け |
-| フック側 | Tsuzuri の入力トレースログ（受信数・連番・時刻） | フックが受けたか。DP/送出前の欠け |
+| フック側 | `--test-trace-log` の JSONL（`hook_key` の `seq`/`run_keys`/`consumed`、`summary`） | フックが受けたか。DP/送出前の欠け |
 | 受信側 | アプリ／テスト用エディタから読み出したテキスト | 最終的に文字が出たか |
 
-突合の読み方:
+突合の読み方（イベント数は keydown/keyup の 2 倍。**キー数は 200 文字＋Enter＝201**）:
 
 - `送信 > 受理` → **SendInput / OS 側**の問題（UIPI・セッション分離・キュー溢れ）
-- `受理 = フック受信` かつ `フック受信 > 受信文字` → **DP 処理の追いつき遅れ**か**送出側の取りこぼし**
-- `フック受信 = 受信文字` だが文字列が違う → **変換・同期・挿入位置**の問題
+- `受理 = 送信(402)` だが `フック受信 < 201` → フックの受理判定・`translate_vk` で落ちたキーがある
+  （トレースの `decision` が `ignore_*` の行を見る。テストモード OFF や `-SendMode unicode` の疑い）
+- `フック受信 = 201` だが受信文字列に欠け → **DP 処理の追いつき遅れ**か**送出側の取りこぼし**
+- 受信文字列が期待と違う（欠け無しのままで位置ズレ等）→ **変換・同期・挿入位置**の問題
 - すべて一致 → 取りこぼしなし（PASS）
 
 200 文字を打ったあと、**`Enter` を 1 回送って確定させる**（Tsuzuri は変換結果を確定操作で
@@ -131,41 +133,85 @@ Direct モードなら期待値は送信したローマ字そのもの、Hiragan
 
 - 25 / 50 文字/秒は `Stopwatch` のスピン待ちで間隔を作る（`Start-Sleep` は分解能 15ms 程度で 100 文字/秒に足りない）。
 - 100 文字/秒（10ms 間隔）は実測間隔をログに残し、中央値が目標 ±20% に収まっていることを確認する。外れていたら「その速度では測れていない」と記録する。
-- バーストは 1 回の `SendInput` に 400 イベント（200 文字 × down/up）を詰めて送る。
+- バーストは 1 回の `SendInput` に 400 イベント（200 文字 × down/up）を詰めて送り、その後に確定 Enter を送る。
 
-### 2.8 試験の妥当性ゲート（重要）
+### 2.8 試験用フックモードと妥当性ゲート（重要）
 
-現状の実装は、**`LLKHF_INJECTED` の付いた入力をフックで捨てている**
-（`crates/tsuzuri-win/src/win32_hook.rs` の `if (kb.flags & LLKHF_INJECTED) == 0`）。
-これは自分が出した `SendInput` を取り込まないための防御で、正しい設計ではある。
-ただしそのまま本試験を回すと、**打鍵は Tsuzuri を通らずにアプリへ素通しされる**ため、
-「欠け 0」という**中身のない PASS** が出てしまう。
+通常起動では、フックは `LLKHF_INJECTED` 付きの入力をすべて捨てる
+（`crates/tsuzuri-win/src/hook_policy.rs` の `evaluate_hook_event`）。
+自分が出す `SendInput` を取り込まないための正しい防御だが、**このまま本試験を回すと打鍵は
+Tsuzuri を通らずアプリへ素通しされ、「欠け 0」という中身のない PASS が出る**。
 
-そのため試験の前に必ず次を確かめる（ハーネスは `-SkipSmokeCheck` を付けない限り自動で行い、
-満たさなければ終了コード 2 で停止する）。
+そのため実装に試験専用の**注入受理モード**と**JSONL トレース**が入った（commit `fed575d`、すべて既定 OFF）。
 
-1. `kakikukeko` を 10 文字送り、`Enter` で確定させる。
-2. 受信が空 → 測定不能（起動・フック・確定のいずれかが動いていない）。
-3. 受信が `kakikukeko` のまま → 測定不能（注入キーが処理されていない）。
-4. 受信がひらがな/漢字になっている → 測定系として有効。本試験へ進む。
+#### 2.8.1 試験用オプション（すべて既定 OFF）
 
-前提を満たすために、実装側には次のどちらかが必要（**要相談・未実装**）。
+| 用途 | CLI | 環境変数 | `tsuzuri.toml` |
+|---|---|---|---|
+| 外部注入を受理 | `--test-accept-injected` | `TSUZURI_TEST_ACCEPT_INJECTED=1` | `[test] accept_injected = true` |
+| トレース有効 | `--test-trace` | `TSUZURI_TEST_TRACE=1` | `[test] trace_enabled = true` |
+| トレース出力先 | `--test-trace-log <path>` | `TSUZURI_TEST_TRACE_LOG=<path>` | `[test] trace_log_path = "..."` |
 
-- **注入受理モード**: テスト時だけ `LLKHF_INJECTED` を無視しない。ただし自分が出す
-  `SendInput` は `dwExtraInfo` に固有値を入れて自己識別し、それだけを除外する
-  （そうしないと自分の出力を入力として取り込み、無限ループになる）。
-- **キー連番付きトレース**: フックが受けた `vkCode`・`scanCode`・`dwExtraInfo`・時刻を
-  ファイルへ出す。注入受理モードと併用すると、どこで落ちたかを 1 キー単位で特定できる。
+- 受理されるのは `dwExtraInfo` が自己署名でない外部注入。ハーネスの `SendInput` は `dwExtraInfo = 0` なので受理される。
+- Tsuzuri 自身の送出には `dwExtraInfo = TSUZURI_SENDINPUT_SIGNATURE`（`0x5453_5A52`）を刻印し、
+  **モードに関係なく常に自己除外**する。注入受理モードでも自分の出力を入力として取り込まない（ループしない）。
+- 環境変数は `1|true|yes|on` で有効、`0|false|no|off` で無効。
+- `--test-trace-log <path>` は `--test-trace` を含む（指定だけで有効）。出力先未指定でトレース有効なら stderr へ出る。
+  **ハーネスから読むには必ずファイルパスを指定する。**
+- 実装側の単体試験: `hook_policy.rs` に受理判定・署名自己除外・トレースの試験がある
+  （入力実装の報告では `cargo test --workspace` 45 passed。本担当は開発機に cargo が無く未実行）。
 
-`KEYEVENTF_UNICODE` の注入は `vkCode = VK_PACKET (0xE7)` で届くため、どちらの場合も
-**送り方は `-SendMode vk`（仮想キー）を使う**。Unicode 送信は「アプリに文字が届くか」の
-確認用と割り切る（2.9 の 5 も参照）。
+#### 2.8.2 起動と実行例
+
+```powershell
+# 端末 A: 注入受理＋JSONL トレース有効で Tsuzuri を起動
+cargo run -p tsuzuri-win -- --test-accept-injected --test-trace-log .\tsuzuri-trace.jsonl
+
+# 端末 B: ハーネス（vk 送り・トレース突合あり）
+powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 `
+    -Target self -SendMode vk -Rates 25,50,100 -Repeat 10 `
+    -AppLog .\tsuzuri-trace.jsonl -HookPattern 'hook received keys=(\d+)'
+```
+
+- 先に Tsuzuri を起動してからハーネスを実行する（ログファイルが無いとフック数 -1 ＝突合スキップ）。
+- `-SendMode vk` は必須（Unicode 注入は `VK_PACKET` で届き `translate_vk` が扱わない。2.9 の 5）。
+- LLM 変換はフック内で同期実行される。`-SettleMs`（既定 5000）が変換タイムアウト（既定 5000）より
+  短いと、トレースが書かれる前に読み終えて突合が空になる。LLM 条件では `-SettleMs` を長めにする。
+
+#### 2.8.3 トレース JSONL の読み方
+
+1 イベント 1 行。`event` は `hook_key`（フックが受けた keydown）と `send_input`（Tsuzuri 自身の確定送出）。
+
+| フィールド | 意味 |
+|---|---|
+| `hook_key`: `seq` / `run_keys` | 累積受信数 / 直近 Enter 以降の受信数。**Enter の行は 201 を書いた後に 0 へリセット** |
+| `hook_key`: `vk` / `scan` / `flags` / `extra_info` | 受けたキー。`decision` は `accept_physical` / `accept_external_injected` / `ignore_self_injected` / `ignore_external_injected` |
+| `hook_key`: `consumed` | フックが飲み込んだか（`PassThrough` なら false） |
+| `send_input`: `sent_events` / `accepted_events` / `unicode_chars` | Tsuzuri が確定で出した Unicode 送出（**ハーネスの入力とは別物**） |
+| 共通: `summary` | `hook received keys=<run_keys> send_input_accepted=<n> unicode_chars=<m>` |
+
+- 1 反復 = ローマ字 200 文字（keydown 200）＋確定 Enter（1）＝ **201**。Enter 行の `run_keys` が 201。
+  ハーネスの `HookPattern 'hook received keys=(\d+)'` は反復ごとの増分の最終値＝201 を拾う。
+- トレースは「フックが受けた側」。送信側（ハーネスの CSV `Accepted`）と並べて 2.6 で切り分ける。
+
+#### 2.8.4 妥当性ゲート（ハーネスが自動で行う）
+
+ハーネスは試験前に `kakikukeko` を 10 文字＋Enter で送り、変換されているかを確かめる
+（`-SkipSmokeCheck` で回避可）。満たさなければ **終了コード 2 で停止**する。
+
+1. 受信が空 → 測定不能（起動・フック・確定のいずれかが動いていない）
+2. 受信が `kakikukeko` のまま → 測定不能（`--test-accept-injected` が付いていない、または `-SendMode unicode`）
+3. 受信がひらがな/漢字 → 有効。本試験へ進む
+
+`Direct` モードで測るとき（2.9 の 1）は期待が逆になるため `-ImeMode direct` を付ける
+（素のローマ字がそのまま出れば有効、変換されていたら測定不能）。
 
 ### 2.9 前提条件・要確認事項
 
 1. **どのモードで測るか（2 水準で行う）**。実装は `Ctrl+Space`（または半角/全角キー）で
    `Direct`（素通し）と `Hiragana`（変換）を切り替える。切替は**手動**で行う
-   （注入した `Ctrl+Space` もフックに捨てられるため）。
+   （ハーネスはモード切替を送らない。テストモード中は注入した `Ctrl+Space` も受理されるが、
+   手動で確実に合わせる）。
    - **Direct**: 打鍵はそのままアプリへ渡る（`ImeAction::PassThrough`）。受信文字列 = 送信文字列に
      なるので、**文字列レベルの差分がそのまま使える**。フック／OS／`SendInput` 側の取りこぼしを
      直接検出できる。まずはこちらで 0 欠けを確認する。
@@ -216,15 +262,18 @@ CI 雛形は `.github/workflows/keydrop.yml`（`workflow_dispatch` のみ、**�
 | `-DryRun` の計画出力（25/50/100/burst × 反復） | 間隔・本数が想定どおり |
 | フック受信数のログ読み取り（増分だけを読む・見つからない場合 -1） | 200 → 199 の増分読み取りを確認 |
 
-実装コードの確認で判明した前提（2026-12-24 時点の `win32_hook.rs`）:
+実装との突合結果（2026-12-24、commit `fed575d` 時点）:
 
-- フックは `LLKHF_INJECTED` 付きの入力を捨てる。したがって **`SendInput` による打鍵は
-  現状 Tsuzuri を通らない**。試験の成立には 2.8 の注入受理モードが必要。
-- `KEYEVENTF_UNICODE` の注入は `vkCode = VK_PACKET (0xE7)` で届き、`translate_vk` にも
-  該当が無い。Unicode 送信で「変換されるか」を見ても意味がない。
+- 通常起動ではフックが `LLKHF_INJECTED` を捨てるため、`SendInput` の打鍵は Tsuzuri を通らない。
+  → `--test-accept-injected` で受理されるようになった（2.8.1）。既定 OFF。
+- 自己送出は `dwExtraInfo = 0x5453_5A52` で常に自己除外。ハーネスの入力は `dwExtraInfo = 0` で受理。
+- `KEYEVENTF_UNICODE` の注入は `vkCode = VK_PACKET (0xE7)` で届き `translate_vk` の対象外。
+  → 試験は `-SendMode vk` で送る。
 - 変換結果は `Enter` で確定してアプリへ出る（`enter_behavior` 設定に依存）。
-- モード切替は `Ctrl+Space` / 半角全角キー（`translate_vk`）。Direct では全キーが
-  `PassThrough` になるので、**Direct モードなら文字列の完全一致で取りこぼしを判定できる**。
+- トレースの `run_keys` は Enter 行で 201（200 文字＋Enter）を書いた後に 0 リセット。
+  ハーネスの `-HookPattern 'hook received keys=(\d+)'` と期待値 201 に一致する。
+- モード切替は `Ctrl+Space` / 半角全角キー。Direct では全キーが `PassThrough` になり、
+  **Direct モードなら文字列の完全一致で取りこぼしを判定できる**。
 
 実機（Windows）の試験は **未実施**。未実施の内訳:
 

@@ -3,67 +3,92 @@
 SPEC 5.3（200 文字の高速入力で欠けがないこと）を測るための Windows 用スクリプト。
 試験計画と合否基準の正本は `docs/TESTS.md`。
 
-> **状態: 雛形（Windows 実機では未実行）**。
-> 差分判定ロジックだけは Linux の PowerShell 7.4.6 で実測済み（末尾「実測記録」）。
+> **状態: Windows 実機では未実行**。
+> 差分判定ロジックとトレースの読み取りは Linux の PowerShell 7.4.6 で実測済み（末尾「実測記録」）。
+> 実装側の試験用フックモード（`--test-accept-injected` / `--test-trace-log`）は commit `fed575d` で利用可能。
 
 ## 1. 事前に必要なもの
 
-1. **パススルー（計測）モード**。Tsuzuri が打鍵を変換してアプリへ出すため、素のままだと
-   受け側には変換後のひらがな/漢字が入り、送信したローマ字と比べられない。
-   実装に「変換せず素通しする」経路（例 `--passthrough-trace`）を用意してもらい、
-   その状態で本ハーネスを回す。無い場合の代替は 5 章。
-2. **非管理者で実行**。管理者権限で動くウィンドウには UIPI で入力が届かない。
-3. **対話デスクトップ**。サービス／セッション 0 では `SendInput` もフックも動かない。
-4. **STA**。テスト用エディタとクリップボードを使うため `powershell.exe -STA`（PS 5.1 は既定で STA）。
-5. **送り方の使い分け**。`KEYEVENTF_UNICODE` で注入した入力は、`WH_KEYBOARD_LL` では
-   `vkCode = VK_PACKET (0xE7)` として届く。フックが VK コードで文字を組んでいる場合、
-   Unicode 送信はキーとして認識されない。**フックの受信数を見る試験は `-SendMode vk`**、
-   アプリへの到達だけを見るなら `unicode`。どちらで測ったかを記録する（バーストは常に Unicode）。
+1. **注入受理＋トレース有効で Tsuzuri を起動する**。通常起動ではフックが `LLKHF_INJECTED` の
+   入力を捨てるため、ハーネスの `SendInput` は Tsuzuri を通らない（`docs/TESTS.md` 2.8）。
+   既定 OFF の試験専用オプションを付けて起動する。
 
-6. **注入キーを処理する試験モード（未実装・要相談）**。現状のフックは
-   `LLKHF_INJECTED` 付きの入力を捨てる（`win32_hook.rs`）。そのため、このまま回すと
-   打鍵は Tsuzuri を通らず素通しされ、**欠け 0 の中身のない PASS** になる。
-   ハーネスは実行前に「`kakikukeko` を送って変換されるか」を確かめ、
-   素通しなら終了コード 2 で止まる（`-SkipSmokeCheck` で回避可）。
-   必要な実装は `docs/TESTS.md` 2.8。
+   ```powershell
+   cargo run -p tsuzuri-win -- --test-accept-injected --test-trace-log .\tsuzuri-trace.jsonl
+   ```
+
+   | 用途 | CLI | 環境変数 | `tsuzuri.toml` |
+   |---|---|---|---|
+   | 外部注入を受理 | `--test-accept-injected` | `TSUZURI_TEST_ACCEPT_INJECTED=1` | `[test] accept_injected = true` |
+   | トレース有効 | `--test-trace` | `TSUZURI_TEST_TRACE=1` | `[test] trace_enabled = true` |
+   | トレース出力先 | `--test-trace-log <path>` | `TSUZURI_TEST_TRACE_LOG=<path>` | `[test] trace_log_path = "..."` |
+
+   - Tsuzuri 自身の送出は `dwExtraInfo = TSUZURI_SENDINPUT_SIGNATURE`（`0x5453_5a52`）付きで、
+     モードに関係なく常に自己除外される。ハーネスの入力は `dwExtraInfo = 0` なので外部注入として受理される。
+   - `--test-trace-log <path>` はトレースも有効にする。**出力先を指定しないと stderr に出るだけで、
+     ハーネス（`-AppLog`）からは読めない。**
+   - 環境変数は `1|true|yes|on` で有効、`0|false|no|off` で無効。
+2. **`-SendMode vk` で送る（既定）**。`KEYEVENTF_UNICODE` の注入は `WH_KEYBOARD_LL` に
+   `vkCode = VK_PACKET (0xE7)` で届き、`translate_vk` の対象外。`vk` は通常の仮想キー
+   （必要なら Shift 付き）で送る。`unicode` は「アプリに文字が届くか」の確認用に残している。
+3. **非管理者で実行**。管理者権限で動くウィンドウには UIPI で入力が届かない。
+4. **対話デスクトップ**。サービス／セッション 0 では `SendInput` もフックも動かない。
+5. **STA**。テスト用エディタとクリップボードを使うため `powershell.exe -STA`（PS 5.1 は既定で STA）。
+6. **どの IME モードで測るか**。`Ctrl+Space`（または半角/全角キー）を**手動で**押して切り替える
+   （ハーネスはモード切替を送らない）。
+   - `Direct`（`-ImeMode direct`）: 打鍵は素通しでアプリへ渡る。受信文字列 = 送信文字列なので
+     文字列レベルの差分がそのまま使える。まずはこちらで 0 欠けを確認する。
+   - `Hiragana`（`-ImeMode hiragana`、既定）: DP・変換・確定込み。受信は変換後になるため、
+     トレース突合（`-AppLog`）か、`-ExpectedFile` に変換後の期待文字列を渡して比べる。
+7. **妥当性ゲート**（ハーネス内蔵）。先に `kakikukeko` を送って変換されるかを確かめ、
+   空・素通しのままなら**終了コード 2** で止まる（`-SkipSmokeCheck` で回避可）。
+   注入受理モードを付け忘れていても、ここで止まるので中身のない PASS は出ない。
 
 ## 2. 動かす
 
 ```powershell
+# 端末 A: 注入受理＋JSONL トレース有効で Tsuzuri を起動（既定 OFF のフラグ）
+cargo run -p tsuzuri-win -- --test-accept-injected --test-trace-log .\tsuzuri-trace.jsonl
+
+# 端末 B: ハーネス
+
 # 0) どこでも動く自己試験（Windows API を触らない）
 pwsh -NoProfile -File .\Invoke-KeyDropTest.ps1 -SelfTest
 
 # 1) 実行計画だけ見る（送信しない）
 pwsh -NoProfile -File .\Invoke-KeyDropTest.ps1 -DryRun -Rates 25,50,100 -Repeat 10
 
-# 2) テスト用エディタへ 3 水準 × 10 反復
+# 2) 本命: テスト用エディタへ 3 水準 × 10 反復（Hiragana、トレース突合あり）
 powershell.exe -STA -NoProfile -File .\Invoke-KeyDropTest.ps1 `
-    -Target self -Engine fixed-dummy -Rates 25,50,100 -Repeat 10
+    -Target self -SendMode vk -Rates 25,50,100 -Repeat 10 `
+    -AppLog .\tsuzuri-trace.jsonl -HookPattern 'hook received keys=(\d+)'
 
-# 3) メモ帳へ（ウィンドウタイトルは正規表現）
+# 3) Direct（素通し）モードで文字列比較。先に手動 Ctrl+Space を押して DIRECT にしておく
 powershell.exe -STA -NoProfile -File .\Invoke-KeyDropTest.ps1 `
-    -Target notepad -WindowTitle 'メモ帳|Notepad' -Rates 50 -Repeat 3
+    -Target self -SendMode vk -ImeMode direct -Rates 25,50,100 -Repeat 10 `
+    -AppLog .\tsuzuri-trace.jsonl -HookPattern 'hook received keys=(\d+)'
 
-# 4) フックの受信数まで突合する（実打鍵に近い仮想キー送信）
+# 4) メモ帳へ（ウィンドウタイトルは正規表現）
 powershell.exe -STA -NoProfile -File .\Invoke-KeyDropTest.ps1 `
-    -Target self -SendMode vk -Rates 50 -Repeat 3 -AppLog .\tsuzuri.log -HookPattern 'hook received keys=(\d+)'
+    -Target notepad -WindowTitle 'メモ帳|Notepad' -SendMode vk -Rates 50 -Repeat 3 `
+    -AppLog .\tsuzuri-trace.jsonl -HookPattern 'hook received keys=(\d+)'
 
-# 5) Direct（素通し）モードで測る。先に手動で Ctrl+Space を押して DIRECT にしておく
-powershell.exe -STA -NoProfile -File .\Invoke-KeyDropTest.ps1 `
-    -Target self -ImeMode direct -Rates 25,50,100 -Repeat 10
-
-# 6) Hiragana モードで変換後と比べる（期待値は --sim で作る）
+# 5) Hiragana の受信文字列を期待値と突合（期待値は --sim で作る）
 pwsh -NoProfile -Command "Import-Module .\KeyDrop.Diff.psm1 -Force; New-RomajiCorpus -Length 200 -Seed 20261224 -IncludeSpace | Set-Content .\corpus.txt -NoNewline"
 #   corpus.txt を tsuzuri-win --sim に流し、確定結果を expected.txt に保存しておく
 powershell.exe -STA -NoProfile -File .\Invoke-KeyDropTest.ps1 `
-    -Target self -ImeMode hiragana -ExpectedFile .\expected.txt -Rates 25,50,100 -Repeat 10
+    -Target self -SendMode vk -ImeMode hiragana -ExpectedFile .\expected.txt `
+    -Rates 25,50,100 -Repeat 10 -AppLog .\tsuzuri-trace.jsonl -HookPattern 'hook received keys=(\d+)'
 
-# 7) バースト（間隔 0、キュー限界の確認。合否対象外）
-powershell.exe -STA -NoProfile -File .\Invoke-KeyDropTest.ps1 -Target self -Rates 0 -Repeat 3
+# 6) バースト（間隔 0、キュー限界の確認。合否対象外）
+powershell.exe -STA -NoProfile -File .\Invoke-KeyDropTest.ps1 `
+    -Target self -SendMode vk -Rates 0 -Repeat 3 -AppLog .\tsuzuri-trace.jsonl -HookPattern 'hook received keys=(\d+)'
 ```
 
 VSCode・ブラウザも `-WindowTitle` を変えるだけで同じ手順。ブラウザは入力欄をクリックして
 フォーカスを当ててから実行する（ウィンドウは前面化するが、フィールドのフォーカスまでは面倒を見ない）。
+
+先に Tsuzuri を起動してからハーネスを実行する（ログファイルが無いとフック数は -1＝突合スキップ）。
 
 ## 3. 引数
 
@@ -74,7 +99,7 @@ VSCode・ブラウザも `-WindowTitle` を変えるだけで同じ手順。ブ�
 | `-Engine` | `fixed-dummy` | 記録用ラベル（`fixed-dummy` / `local-llm`）。実際の切替は Tsuzuri 側で行う |
 | `-ImeMode` | `hiragana` | `direct`（素通し）/ `hiragana`（変換込み）。妥当性ゲートの期待値が変わる |
 | `-ExpectedFile` | 空 | 期待文字列のファイル。Hiragana モードで変換後の本文と比べるときに使う |
-| `-SendMode` | `unicode` | `unicode` = `KEYEVENTF_UNICODE`（指定どおりの送り方）/ `vk` = 仮想キー＋Shift（フックが実打鍵として見る） |
+| `-SendMode` | `vk` | `vk` = 仮想キー＋必要なら Shift（フックが処理する）/ `unicode` = `KEYEVENTF_UNICODE`（`VK_PACKET` で届く） |
 | `-Rates` | `25,50,100` | 文字/秒。`0` は 1 回の SendInput に全イベントを詰めるバースト |
 | `-Length` / `-Seed` | 200 / 20261224 | 送る文字列の長さと生成 seed。同じ seed なら毎回同じ文字列 |
 | `-Repeat` | 10 | 各速度の反復回数 |
@@ -82,7 +107,8 @@ VSCode・ブラウザも `-WindowTitle` を変えるだけで同じ手順。ブ�
 | `-CommitKey` | `enter` | 200 文字のあとに送る確定キー（`enter` / `none`）。Tsuzuri は確定でアプリへ出す |
 | `-SkipSmokeCheck` | - | 妥当性ゲート（変換されているかの事前確認）を飛ばす。自己試験用の裏口 |
 | `-OutDir` | `./results` | 出力先 |
-| `-AppLog` / `-HookPattern` | 空 | フック受信数をログから拾うときの正規表現（数字 1 つをグループ 1） |
+| `-AppLog` | 空 | Tsuzuri の JSONL トレースファイル（`--test-trace-log` の出力先） |
+| `-HookPattern` | 空 | フック受信数をログから拾う正規表現（数字 1 つをグループ 1）。`'hook received keys=(\d+)'` |
 | `-SelfTest` / `-DryRun` | - | Windows 非依存の自己試験／計画表示 |
 
 ## 4. 出力
@@ -96,37 +122,51 @@ VSCode・ブラウザも `-WindowTitle` を変えるだけで同じ手順。ブ�
 終了コードは 0 = 全 PASS、1 = FAIL あり、2 = 実行環境の問題（妥当性ゲート不成立を含む）。
 FAIL のときは最初の不一致位置と前後 12 文字を `^` 付きで表示する。
 
-## 5. ログとの突合（パススルーが無い場合の代替）
+## 5. トレースログとの突合
 
-`-AppLog` に Tsuzuri の入力トレースログを渡し、`-HookPattern` で「フックが受けたキー数」を拾う。
-パターン例（実装のログ形式に合わせて調整する。**未確認**）:
+Tsuzuri を `--test-trace-log <path>` で起動すると、1 イベント 1 行の JSONL が出る。
+ハーネスに `-AppLog <path>` と `-HookPattern 'hook received keys=(\d+)'` を渡すと、
+1 反復ごとに「前の反復以降に増えた行」だけを読み、最後に一致した `run_keys` を `HookCount` に記録する。
 
-```powershell
--HookPattern 'hook received keys=(\d+)'
-```
+| `event` | 何を表すか | 主なフィールド |
+|---|---|---|
+| `hook_key` | フックが受けた keydown（1 キー 1 行） | `seq`, `run_keys`, `vk`, `scan`, `flags`, `extra_info`, `injected`, `decision`, `consumed`, `summary`, `ts_ms` |
+| `send_input` | Tsuzuri 自身の確定送出（ハーネスの入力ではない） | `seq`, `run_keys`, `sent_events`, `accepted_events`, `unicode_chars`, `signature`, `summary`, `ts_ms` |
+| 共通 | | `summary` = `hook received keys=<N> send_input_accepted=<N> unicode_chars=<N>` |
 
-突合の読み方は `docs/TESTS.md` 2.4・2.6。要点だけ:
+- `run_keys` は直近 Enter 以降の受信数。Enter の行は `run_keys=201`（200 文字＋Enter）を書いた後に
+  0 へリセットされる。**1 反復の期待値は 201** で、ハーネスはこの最後の値（Enter 行）を拾う。
+- 出力順は `send_input`（変換中の送出）→ Enter の `hook_key`（201）→ 内部リセット。
+- トレースはフック内の同期処理で書かれる（変換完了後）。`-SettleMs` が変換より短いと、
+  ハーネスが読み終えてしまう前にトレースが揃わないことがある。LLM 条件では長め（例 15000）にする。
+- `decision` は `accept_physical` / `accept_external_injected` / `ignore_self_injected` /
+  `ignore_external_injected`。テストモード OFF のとき外部注入は `ignore_external_injected` になり、
+  フック数が 0 のままになる（＝ハーネスの妥当性ゲートで止まる）。
+
+突合の読み方（`docs/TESTS.md` 2.4・2.6）。ハーネスの CSV 列と並べる:
 
 | 関係 | 疑うところ |
 |---|---|
-| 送信 > 受理 | SendInput / OS（UIPI・セッション・キュー溢れ） |
-| 受理 > フック受信 | フックコールバックの処理落ち・タイムアウトで OS が外した |
-| フック受信 > 受信文字 | DP の追いつき遅れ、送出側の取りこぼし |
+| `SentEvents > Accepted` | SendInput / OS（UIPI・セッション・キュー溢れ） |
+| `Accepted = 402` だが `HookCount < 201` | 受理判定・`translate_vk` で落ちた（`decision` が `ignore_*`／`-SendMode unicode`） |
+| `HookCount = 201` だが受信文字列に欠け | DP の追いつき遅れ、送出側の取りこぼし |
 | 数は合うが文字列が違う | 変換・同期・挿入位置 |
 
-受信側の文字列比較が変換後の値になってしまう場合は、**受信文字数の一致**（フック受信数と
-受信文字数）だけを判定に使い、文字種の正しさは T-02/T-05 に任せる。
+受信側の文字列比較が変換後の値になってしまう場合（Hiragana）は、まず `HookCount` と
+受信文字数で取りこぼしを見て、文字種の正しさは T-02/T-05 に任せる。
 
 ## 6. 自動化が動かないときの手動手順
 
-1. Tsuzuri をパススルー（または入力トレース有効）で起動する。
+1. Tsuzuri を起動する。手打鍵は `LLKHF_INJECTED` が付かないので試験モードは不要。
+   Direct モードで文字列をそのまま比べるなら `Ctrl+Space` で DIRECT にしておく。
+   （別ツールから `SendInput` で流し込むなら、Tsuzuri を `--test-accept-injected` 付きで起動する。）
 2. テスト用エディタ（メモ帳でもよい）を開き、カーソルを置く。
 3. `-DryRun` で出した 200 文字の文字列を、指定速度で人手または別ツールで打つ。
    - 25 文字/秒 = 40ms 間隔、50 = 20ms、100 = 10ms。人間には無理なので、
      自動化できるのはこのハーネスか AutoHotkey 等の送信ツールだけ。手動でやる場合は
      「バースト（可能な限り速く）」条件のみ意味がある。
-4. 打ち終わったら受信欄を全選択してコピーし、`-Expected` 相当の文字列と差分を取る。
-   差分の判定は `Compare-KeyDropText` を直接呼べばよい:
+4. 打ち終わったら受信欄を全選択してコピーし、期待値と差分を取る。
+   Direct モードなら期待値は送信したローマ字そのもの:
 
 ```powershell
 Import-Module .\KeyDrop.Diff.psm1 -Force
@@ -141,15 +181,15 @@ Format-KeyDropDiff -Expected $expected -Actual $actual
 - Windows 実機での通し実行は未実施。`SendInput` まわり（構造体サイズ・前景ウィンドウ・
   クリップボード）は実機で最初に一度確認すること。
 - `-Target self` のエディタは単純な `TextBox`。リッチテキストや IME 有効状態の検証はしない。
-- **現状の実装では、このハーネスは「測れない」**。`LLKHF_INJECTED` を持つ入力をフックが
-  捨てるため（1 章 6）。実装側の試験モード待ち。
+- 注入受理モードを付けずに起動すると、ハーネスは**妥当性ゲートで止まる**（何も測らない PASS は出ない）。
+- トレースは `--test-trace-log <path>` でファイル出力したときだけハーネスから読める（stderr は読めない）。
 - 100 文字/秒は OS のタイマー分解能に近い。実測速度（`ActualRate`）が目標 ±20% を外れたら
   「その速度では測れていない」と記録する。
 - 管理者権限のウィンドウ、セッション 0、画面ロック中は対象外。
 
 ## 8. 実測記録
 
-2026-12-24 / Linux（Debian 13）+ PowerShell 7.4.6（使い捨て Pod 内、dsh-pscheck-1798072309）
+2026-12-24 / Linux（Debian 13）+ PowerShell 7.4.6（使い捨て Pod 内）
 
 | 内容 | 結果 |
 |---|---|
@@ -157,7 +197,7 @@ Format-KeyDropDiff -Expected $expected -Actual $actual
 | ランダム変異 401 ケース（欠け/重複/転置/置換/切り詰め/先頭欠落を 0〜3 個合成）と独立実装（Python）の突合 | 401 ケースで不一致 0 |
 | `-DryRun`（25/50/100/burst、10 反復） | 計画どおりの間隔・本数を出力 |
 | フック受信数のログ読み取り（増分読み・不一致時 -1） | 増分 200 → 199 の読み取りを確認 |
-| 妥当性ゲートの判定（空・素通し・変換済み） | 分岐の実装を確認（実機では未実行） |
+| 2026-12-24 実装（`fed575d`）のトレース書式での読み取り: `hook_key` 200 行＋`send_input`＋Enter 行（`run_keys=201`） | 模擬 JSONL 2 反復で増分読み取りが `HookCount=201` / `201`、合否判定 PASS、OFF 相当（keys=0）では 0（実機の送出は未実施） |
 
-**Windows 実機での入力試験は未実施。** 上の記録は判定ロジックの検証であって、
+**Windows 実機での入力試験は未実施。** 上の記録は判定ロジックと書式の検証であって、
 Tsuzuri の取りこぼし試験の結果ではない。
