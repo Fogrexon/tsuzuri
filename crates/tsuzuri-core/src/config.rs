@@ -1,0 +1,377 @@
+//! Configuration loading and engine construction.
+//!
+//! No endpoint URL or model name is hardcoded in Tsuzuri. All remote/local LLM
+//! connection details come from a config file (`tsuzuri.toml` / `TSUZURI_CONFIG`)
+//! or environment variables (`TSUZURI_ENDPOINT`, `TSUZURI_MODEL`, `TSUZURI_API_KEY`).
+//! If either endpoint or model is omitted, [`build_engine`] logs a notice and
+//! falls back to [`FixedDummyEngine`].
+
+use std::env;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use thiserror::Error;
+use tracing::{info, warn};
+
+use crate::converter::{
+    ConversionEngine, FixedDummyEngine, LocalLlamaEngine, OpenAiCompatibleConfig,
+};
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read config file {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse TOML config {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+}
+
+/// How `Enter` behaves while in the `Composing` (hiragana) phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EnterBehavior {
+    /// Convert the composed hiragana via the active `ConversionEngine` and commit candidate 0.
+    #[default]
+    ConvertAndCommit,
+    /// Commit the composed hiragana directly without invoking the conversion engine.
+    CommitHiragana,
+}
+
+/// Top-level Tsuzuri configuration.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct TsuzuriConfig {
+    pub engine: EngineConfig,
+    pub input: InputConfig,
+}
+
+/// Conversion engine configuration. Endpoint and model intentionally default to `None`.
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct EngineConfig {
+    pub endpoint: Option<String>,
+    pub model: Option<String>,
+    pub api_key: Option<String>,
+    pub timeout_ms: u64,
+    pub temperature: f32,
+    pub max_tokens: u32,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: None,
+            model: None,
+            api_key: None,
+            timeout_ms: 5000,
+            temperature: 0.0,
+            max_tokens: 128,
+        }
+    }
+}
+
+impl fmt::Debug for EngineConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EngineConfig")
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("timeout_ms", &self.timeout_ms)
+            .field("temperature", &self.temperature)
+            .field("max_tokens", &self.max_tokens)
+            .finish()
+    }
+}
+
+/// Input/state-machine behavior configuration.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct InputConfig {
+    pub enter_behavior: EnterBehavior,
+    pub max_candidates: usize,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            enter_behavior: EnterBehavior::ConvertAndCommit,
+            max_candidates: 5,
+        }
+    }
+}
+
+fn non_empty(opt: Option<String>) -> Option<String> {
+    opt.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+impl TsuzuriConfig {
+    /// Loads configuration from an optional file path (or `TSUZURI_CONFIG` / `./tsuzuri.toml`)
+    /// and applies `TSUZURI_*` environment variable overrides.
+    pub fn load(explicit_path: Option<&Path>) -> Result<Self, ConfigError> {
+        let file_path = if let Some(p) = explicit_path {
+            Some(p.to_path_buf())
+        } else if let Ok(env_path) = env::var("TSUZURI_CONFIG") {
+            let trimmed = env_path.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(trimmed))
+            }
+        } else {
+            let local = PathBuf::from("tsuzuri.toml");
+            if local.exists() {
+                Some(local)
+            } else {
+                None
+            }
+        };
+
+        let mut cfg = if let Some(path) = file_path {
+            let raw = fs::read_to_string(&path).map_err(|source| ConfigError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            toml::from_str::<TsuzuriConfig>(&raw).map_err(|source| ConfigError::Parse {
+                path,
+                source,
+            })?
+        } else {
+            TsuzuriConfig::default()
+        };
+
+        cfg.apply_env_overrides();
+        Ok(cfg)
+    }
+
+    /// Parses configuration directly from a TOML string (useful in tests).
+    pub fn from_toml_str(raw: &str) -> Result<Self, toml::de::Error> {
+        let mut cfg: TsuzuriConfig = toml::from_str(raw)?;
+        cfg.engine.endpoint = non_empty(cfg.engine.endpoint);
+        cfg.engine.model = non_empty(cfg.engine.model);
+        cfg.engine.api_key = non_empty(cfg.engine.api_key);
+        Ok(cfg)
+    }
+
+    fn apply_env_overrides(&mut self) {
+        self.engine.endpoint = non_empty(self.engine.endpoint.take());
+        self.engine.model = non_empty(self.engine.model.take());
+        self.engine.api_key = non_empty(self.engine.api_key.take());
+
+        if let Ok(v) = env::var("TSUZURI_ENDPOINT") {
+            if let Some(clean) = non_empty(Some(v)) {
+                self.engine.endpoint = Some(clean);
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_MODEL") {
+            if let Some(clean) = non_empty(Some(v)) {
+                self.engine.model = Some(clean);
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_API_KEY") {
+            if let Some(clean) = non_empty(Some(v)) {
+                self.engine.api_key = Some(clean);
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_TIMEOUT_MS") {
+            if let Ok(parsed) = v.trim().parse::<u64>() {
+                self.engine.timeout_ms = parsed;
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_TEMPERATURE") {
+            if let Ok(parsed) = v.trim().parse::<f32>() {
+                self.engine.temperature = parsed;
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_MAX_TOKENS") {
+            if let Ok(parsed) = v.trim().parse::<u32>() {
+                self.engine.max_tokens = parsed;
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_ENTER_BEHAVIOR") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "convert_and_commit" => self.input.enter_behavior = EnterBehavior::ConvertAndCommit,
+                "commit_hiragana" => self.input.enter_behavior = EnterBehavior::CommitHiragana,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Returns `true` if `endpoint` points to a non-loopback host.
+///
+/// Remote endpoints receive user readings/context over the network, so callers
+/// and UI layers MUST notify users that keystrokes are transmitted externally.
+pub fn is_remote_endpoint(endpoint: &str) -> bool {
+    let trimmed = endpoint.trim();
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed);
+
+    // Strip path/query/fragment.
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+
+    // Strip userinfo if present.
+    let host_port = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or(authority);
+
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        // IPv6 literal like [::1]:8080
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+
+    !matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "0.0.0.0"
+    )
+}
+
+/// Builds a [`ConversionEngine`] from configuration.
+///
+/// Falls back to [`FixedDummyEngine`] with a clear log message when either
+/// `engine.endpoint` or `engine.model` is not configured.
+pub fn build_engine(cfg: &TsuzuriConfig) -> Box<dyn ConversionEngine> {
+    let endpoint = non_empty(cfg.engine.endpoint.clone());
+    let model = non_empty(cfg.engine.model.clone());
+
+    match (endpoint, model) {
+        (Some(ep), Some(mdl)) => {
+            let remote = is_remote_endpoint(&ep);
+            if remote {
+                warn!(
+                    endpoint = %ep,
+                    model = %mdl,
+                    "リモートエンドポイントが設定されています。リモート使用時は打鍵内容（読み・文脈）が外部サーバーへ送信されます。"
+                );
+            } else {
+                info!(
+                    endpoint = %ep,
+                    model = %mdl,
+                    "ローカル OpenAI 互換エンドポイント（llama.cpp サイドカー想定）で変換エンジンを初期化します。"
+                );
+            }
+
+            let engine_cfg = OpenAiCompatibleConfig {
+                endpoint: ep,
+                model: mdl,
+                api_key: non_empty(cfg.engine.api_key.clone()),
+                timeout_ms: cfg.engine.timeout_ms,
+                temperature: cfg.engine.temperature,
+                max_tokens: cfg.engine.max_tokens,
+                is_remote: remote,
+            };
+
+            match LocalLlamaEngine::new(engine_cfg) {
+                Ok(engine) => Box::new(engine),
+                Err(err) => {
+                    warn!(
+                        error = %err,
+                        "変換エンジンの初期化に失敗したため FixedDummy へフォールバックします。"
+                    );
+                    Box::new(FixedDummyEngine::new())
+                }
+            }
+        }
+        (ep, mdl) => {
+            warn!(
+                has_endpoint = ep.is_some(),
+                has_model = mdl.is_some(),
+                "エンドポイントまたはモデル名が未設定のため、オフラインの FixedDummy エンジンにフォールバックします（TSUZURI_ENDPOINT / TSUZURI_MODEL または tsuzuri.toml で設定可能）。"
+            );
+            Box::new(FixedDummyEngine::new())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_has_no_hardcoded_endpoint_or_model() {
+        let cfg = TsuzuriConfig::default();
+        assert!(cfg.engine.endpoint.is_none());
+        assert!(cfg.engine.model.is_none());
+        let engine = build_engine(&cfg);
+        assert_eq!(engine.name(), "FixedDummy");
+        assert!(!engine.is_remote());
+    }
+
+    #[test]
+    fn detects_local_vs_remote_endpoints() {
+        assert!(!is_remote_endpoint("http://127.0.0.1:8080"));
+        assert!(!is_remote_endpoint("http://localhost:8080/v1"));
+        assert!(!is_remote_endpoint("http://[::1]:8080"));
+        assert!(is_remote_endpoint("https://api.example.invalid/v1"));
+        assert!(is_remote_endpoint("http://192.168.1.50:8080"));
+    }
+
+    #[test]
+    fn parses_toml_and_builds_local_or_remote_engine() {
+        let local_cfg = TsuzuriConfig::from_toml_str(
+            r#"
+            [engine]
+            endpoint = "http://127.0.0.1:8080"
+            model = "local-gguf"
+            [input]
+            enter_behavior = "commit_hiragana"
+            max_candidates = 3
+            "#,
+        )
+        .expect("parse local toml");
+        assert_eq!(local_cfg.input.enter_behavior, EnterBehavior::CommitHiragana);
+        assert_eq!(local_cfg.input.max_candidates, 3);
+        let local_engine = build_engine(&local_cfg);
+        assert_eq!(local_engine.name(), "LocalLlama");
+        assert!(!local_engine.is_remote());
+
+        let remote_cfg = TsuzuriConfig::from_toml_str(
+            r#"
+            [engine]
+            endpoint = "https://example.invalid/v1"
+            model = "custom-model"
+            "#,
+        )
+        .expect("parse remote toml");
+        let remote_engine = build_engine(&remote_cfg);
+        assert_eq!(remote_engine.name(), "RemoteOpenAI");
+        assert!(remote_engine.is_remote());
+    }
+
+    #[test]
+    fn empty_toml_values_fallback_to_fixed_dummy() {
+        let cfg = TsuzuriConfig::from_toml_str(
+            r#"
+            [engine]
+            endpoint = ""
+            model = ""
+            "#,
+        )
+        .expect("parse empty toml");
+        let engine = build_engine(&cfg);
+        assert_eq!(engine.name(), "FixedDummy");
+    }
+}
