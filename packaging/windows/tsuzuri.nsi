@@ -1,4 +1,4 @@
-; Tsuzuri Windows installer (NSIS 3.08+, 64-bit Unicode)
+﻿; Tsuzuri Windows installer (NSIS 3.x, Unicode, x64 専用)
 ;
 ; 生成物:
 ;   <repo>/dist/Tsuzuri-Setup-<VERSION>.exe
@@ -18,9 +18,9 @@
 ;   - 初回のみ tsuzuri.example.toml を %APPDATA%\tsuzuri\tsuzuri.toml にコピーする。
 ;   - スタートメニューのショートカット（インストールしたユーザー）は --config でユーザー設定を指す。
 
-; 64-bit installer: 64-bit regsvr32 と 64-bit レジストリビューをそのまま使うため。
-; NSIS 3.08 以降が必要（GitHub Actions では最新の NSIS を導入する）。
-Target amd64-unicode
+; 32-bit スタブの Unicode インストーラとしてビルドする（NSIS の amd64 スタブは
+; 環境によって同梱されていないため）。x64 専用とし、レジストリは SetRegView 64、
+; 64-bit regsvr32 は Sysnative 経由で呼ぶ。
 Unicode true
 SetCompressor /SOLID lzma
 RequestExecutionLevel admin
@@ -28,6 +28,7 @@ RequestExecutionLevel admin
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
+!include "x64.nsh"
 
 !ifndef VERSION
   !define VERSION "0.0.0"
@@ -61,7 +62,6 @@ RequestExecutionLevel admin
 Name "Tsuzuri ${VERSION}"
 OutFile "${OUTDIR}/Tsuzuri-Setup-${VERSION}.exe"
 InstallDir "$PROGRAMFILES64\Tsuzuri"
-InstallDirRegKey HKLM "Software\Tsuzuri" "InstallDir"
 BrandingText "Tsuzuri"
 
 VIProductVersion "${VERSIONNUM}"
@@ -87,11 +87,26 @@ VIAddVersionKey "LegalCopyright" "Tsuzuri project"
 !insertmacro MUI_LANGUAGE "Japanese"
 
 Function .onInit
+  ; 64-bit レジストリビューを使う（32-bit スタブのため必須）
+  SetRegView 64
   ; ユーザー設定とスタートメニューのショートカットはインストールしたユーザー単位
   SetShellVarContext current
+
+  ${If} ${RunningX64}
+  ${Else}
+    MessageBox MB_ICONSTOP|MB_OK "Tsuzuri requires 64-bit Windows."
+    Abort
+  ${EndIf}
+
+  ; 前回のインストール先があれば既定にする
+  ReadRegStr $0 HKLM "Software\Tsuzuri" "InstallDir"
+  ${If} $0 != ""
+    StrCpy $INSTDIR $0
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit
+  SetRegView 64
   SetShellVarContext current
 FunctionEnd
 
@@ -102,7 +117,7 @@ Section "Tsuzuri (required)" SecMain
   ; 実行中のアプリが DLL を使っている場合は、アプリを閉じてから実行するよう README に明記。
   ${If} ${FileExists} "$INSTDIR\tsuzuri_tsf.dll"
     DetailPrint "Unregistering previous Tsuzuri TSF DLL..."
-    ExecWait '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\tsuzuri_tsf.dll"' $0
+    ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /u /s "$INSTDIR\tsuzuri_tsf.dll"' $0
   ${EndIf}
 
   SetOutPath "$INSTDIR"
@@ -115,7 +130,7 @@ Section "Tsuzuri (required)" SecMain
   File "${README_WINDOWS}"
 
   DetailPrint "Registering Tsuzuri TSF DLL..."
-  ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\tsuzuri_tsf.dll"' $0
+  ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s "$INSTDIR\tsuzuri_tsf.dll"' $0
   ${If} $0 != 0
     MessageBox MB_ICONSTOP|MB_OK "Failed to register Tsuzuri TSF DLL (regsvr32 exit code $0). Installation aborted."
     SetErrorLevel 1
@@ -156,7 +171,7 @@ SectionEnd
 Section "Uninstall"
   ; TSF 登録を先に解除する（CLSID / TSF プロファイルを削除）
   ${If} ${FileExists} "$INSTDIR\tsuzuri_tsf.dll"
-    ExecWait '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\tsuzuri_tsf.dll"' $0
+    ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /u /s "$INSTDIR\tsuzuri_tsf.dll"' $0
   ${EndIf}
 
   Delete "$SMPROGRAMS\Tsuzuri.lnk"

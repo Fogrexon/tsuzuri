@@ -52,18 +52,18 @@ Tsuzuri の Windows 向け成果物と GitHub Actions CI の手順・設計メ�
 ### NSIS の入手
 
 `windows-latest` に `makensis` が無ければ `choco install nsis -y --no-progress` で導入します。
-NSIS 3.08 以降が必要（64-bit インストーラ `Target amd64-unicode` を使うため）。
-導入後は `makensis -VERSION` を実行し、失敗すればワークフローを失敗させます。
+NSIS 3.x（Unicode 対応）を使います。導入後は `makensis -VERSION` を実行し、
+失敗すればワークフローを失敗させます。
 
 ## インストーラ設計
 
-スクリプト: [tsuzuri.nsi](tsuzuri.nsi)（NSIS 3.08+、64-bit Unicode）。
+スクリプト: [tsuzuri.nsi](tsuzuri.nsi)（NSIS 3.x、Unicode、x64 専用）。
 ビルド: `packaging\windows\build-installer.ps1 -Version <x.y.z>`。
 実機テスト: `packaging\windows\test-installer.ps1 -SetupPath <Tsuzuri-Setup-x.y.z.exe>`（管理者権限）。
 
 | 項目 | 決定 |
 |---|---|
-| インストール方式 | **マシン単位**（`RequestExecutionLevel admin`、`Target amd64-unicode`）。TSF TIP の COM 登録に管理者権限が必要なため |
+| インストール方式 | **マシン単位**（`RequestExecutionLevel admin`、x64 専用）。TSF TIP の COM 登録に管理者権限が必要なため |
 | プログラム置き場 | `%ProgramFiles%\Tsuzuri` |
 | TSF DLL | `tsuzuri_tsf.dll` を同梱し、インストール時に 64-bit `regsvr32.exe /s` で登録。アップグレード時は旧 DLL を `/u /s` で解除 → 上書き → 再登録。アンインストール時も `/u /s` |
 | ユーザー設定 | インストールしたユーザーの `%APPDATA%\tsuzuri\tsuzuri.toml`。初回のみ `tsuzuri.example.toml` から作成。既存は上書きしない |
@@ -76,8 +76,10 @@ NSIS 3.08 以降が必要（64-bit インストーラ `Target amd64-unicode` を
 | バージョン | `Cargo.toml` の workspace version を渡す。NSIS の `VIProductVersion` は `x.y.z.0` |
 
 補足:
-- 64-bit インストーラなので、`$SYSDIR\regsvr32.exe` は 64-bit、HKLM のレジストリビューも
-  64-bit のまま。WOW64 リダイレクトの回避は不要。
+- インストーラ本体は 32-bit スタブ（Unicode）で x64 専用。`SetRegView 64` で HKLM を
+  64-bit ビューに対して読み書きし、64-bit `regsvr32.exe` は `$WINDIR\Sysnative\regsvr32.exe`
+  経由で呼ぶ（`x64.nsh` の `${RunningX64}` で x64 を確認し、非 x64 では中断）。
+  これは NSIS の Windows 版で amd64 スタブが同梱されない環境があるため。
 - 登録解除はアップグレード時に必ず一度行うが、旧 DLL が未登録でも失敗は無視して続行する。
   **新 DLL の登録が失敗した場合はインストールを中止**し、メッセージを出す。
 - アンインストールは `uninstall.exe /S` でサイレント実行可能。
