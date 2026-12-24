@@ -5,6 +5,7 @@
 
 pub mod hook_policy;
 pub mod simulator;
+pub mod single_instance;
 pub mod ui_layout;
 
 #[cfg(windows)]

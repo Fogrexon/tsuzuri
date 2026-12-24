@@ -10,6 +10,7 @@ use tsuzuri_core::{
 };
 use tsuzuri_win::hook_policy::HookOptions;
 use tsuzuri_win::simulator::SimulatorFrontend;
+use tsuzuri_win::single_instance::{SingleInstanceError, SingleInstanceGuard};
 
 #[cfg(windows)]
 use tsuzuri_win::win32_hook::Win32HookFrontend;
@@ -97,6 +98,29 @@ fn main() -> ExitCode {
         }
         i += 1;
     }
+
+    // Single-instance guard (TESTS.md T-01):
+    // Resident hook mode allows only 1 running process per user session.
+    // `--sim` is excluded so test harnesses can invoke `tsuzuri-win --sim` while
+    // the resident hook process is running.
+    let _instance_guard = if !use_sim {
+        match SingleInstanceGuard::acquire_default() {
+            Ok(guard) => Some(guard),
+            Err(SingleInstanceError::AlreadyRunning { name }) => {
+                warn!(
+                    mutex = %name,
+                    "Tsuzuri は既に起動しています（二重起動防止のためフックを登録せず終了します）。"
+                );
+                return ExitCode::FAILURE;
+            }
+            Err(err) => {
+                error!(error = %err, "failed to acquire single-instance guard");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
 
     let mut config = match TsuzuriConfig::load(config_path.as_deref()) {
         Ok(cfg) => cfg,
