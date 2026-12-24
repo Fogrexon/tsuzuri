@@ -107,10 +107,14 @@ TSF の実際の入力動作（T-01〜T-08）は入力試験の担当で、本 C
   ユーザーが `tsuzuri.toml` / 環境変数で別途起動したエンドポイントを指定する方針。
 - jinen-v2・zenz-v3.2 は **CC BY-SA 4.0**。配布物にはその旨・ライセンス URL・
   再配布時の表示・継承条件を `NOTICES.txt` に明記し、インストーラのライセンスページにも出す。
+- 微調整モデル `zenz-v3.2-small-tsuzuri-typo-lora-r16`（GGUF Q8_0、CC BY-SA 4.0）は
+  private Release の資産として別配布する（インストーラには含めない）。出典・変更点・学習データ・
+  対応するソースは `docs/MODEL_CARD.md` と `NOTICES.txt` に記載し、ライセンス全文
+  `licenses/CC-BY-SA-4.0.txt` と学習スクリプトのソース tarball も Release に添付する。
+- リポジトリの LICENSE ファイルは `LICENSE-MIT` / `LICENSE-APACHE`（MIT OR Apache-2.0）を
+  ルートに配置済み。
 - 将来モデルをバンドルする場合は、モデル本体と CC BY-SA 4.0 の全文・出典（モデル名・作者・
-  取得元・版）を追加し、`NOTICES.txt` を更新すること。
-- リポジトリ自体の LICENSE ファイルは現状未配置（`Cargo.toml` の `MIT OR Apache-2.0` 宣言のみ）。
-  配布開始前に LICENSE ファイルを置くかを入力指揮側で決めてほしい。
+  取得元・版）を追加し、`NOTICES.txt` と `docs/MODEL_CARD.md` を更新すること。
 
 ## ローカルでの確認（Windows、管理者権限）
 

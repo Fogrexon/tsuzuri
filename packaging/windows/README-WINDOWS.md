@@ -40,6 +40,14 @@ OpenAI 互換エンドポイント（例: `llama-server`）に接続してくだ
 jinen-v2・zenz-v3.2 を利用・再配布する場合は CC BY-SA 4.0 の表示・継承条件に
 従ってください。詳細は同梱の `NOTICES.txt` を参照してください。
 
+Tsuzuri 用に微調整した派生モデル `zenz-v3.2-small-tsuzuri-typo-lora-r16`
+（`zenz-v3.2-small-tsuzuri-typo-lora-r16-Q8_0.gguf`、CC BY-SA 4.0）も
+private Release の資産として別途配布しています（このインストーラには含まれません）。
+ベースは Keita Miwa 氏の zenz-v3.2-small（CC BY-SA 4.0）で、LoRA 微調整と GGUF Q8_0 化を
+行った派生モデルです。利用・再配布時は CC BY-SA 4.0 の表示・ShareAlike 条件に従ってください。
+出典・変更点・学習データ・対応するソースは `NOTICES.txt` とリポジトリの
+`docs/MODEL_CARD.md` を参照してください。
+
 ## アップグレード
 
 - 新しいインストーラを実行すると、同じ場所へプログラムを上書きし、TSF DLL を
