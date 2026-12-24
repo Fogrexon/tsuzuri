@@ -1,25 +1,29 @@
-; Tsuzuri Windows installer (NSIS 3.x, Unicode)
+; Tsuzuri Windows installer (NSIS 3.08+, 64-bit Unicode)
 ;
 ; 生成物:
 ;   <repo>/dist/Tsuzuri-Setup-<VERSION>.exe
 ;
 ; 既定の入力:
 ;   <repo>/target/release/tsuzuri-win.exe
+;   <repo>/target/release/tsuzuri_tsf.dll
 ;   <repo>/tsuzuri.example.toml
 ;   <repo>/README.md
 ;   packaging/windows/NOTICES.txt
 ;   packaging/windows/README-WINDOWS.md
 ;
 ; 設計:
-;   - ユーザー単位インストール（$LOCALAPPDATA\Programs\Tsuzuri）。UAC 不要。
+;   - マシン単位インストール（$PROGRAMFILES64\Tsuzuri、管理者権限）。
+;   - TSF TIP の COM in-proc DLL（tsuzuri_tsf.dll）を 64-bit regsvr32 で登録/解除する。
 ;   - ユーザー設定・学習辞書は %APPDATA%\tsuzuri に置き、アップグレード/アンインストールで消さない。
 ;   - 初回のみ tsuzuri.example.toml を %APPDATA%\tsuzuri\tsuzuri.toml にコピーする。
-;   - スタートメニューのショートカットは --config でユーザー設定を指す。
+;   - スタートメニューのショートカット（インストールしたユーザー）は --config でユーザー設定を指す。
 
+; 64-bit installer: 64-bit regsvr32 と 64-bit レジストリビューをそのまま使うため。
+; NSIS 3.08 以降が必要（GitHub Actions では最新の NSIS を導入する）。
+Target amd64-unicode
 Unicode true
 SetCompressor /SOLID lzma
-RequestExecutionLevel user
-; SetShellVarContext は既定で current（インストールしたユーザー）なので明示しない。
+RequestExecutionLevel admin
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
@@ -34,6 +38,9 @@ RequestExecutionLevel user
 !endif
 !ifndef APP_EXE
   !define APP_EXE "${__FILEDIR__}/../../target/release/tsuzuri-win.exe"
+!endif
+!ifndef TSF_DLL
+  !define TSF_DLL "${__FILEDIR__}/../../target/release/tsuzuri_tsf.dll"
 !endif
 !ifndef OUTDIR
   !define OUTDIR "${__FILEDIR__}/../../dist"
@@ -53,8 +60,8 @@ RequestExecutionLevel user
 
 Name "Tsuzuri ${VERSION}"
 OutFile "${OUTDIR}/Tsuzuri-Setup-${VERSION}.exe"
-InstallDir "$LOCALAPPDATA\Programs\Tsuzuri"
-InstallDirRegKey HKCU "Software\Tsuzuri" "InstallDir"
+InstallDir "$PROGRAMFILES64\Tsuzuri"
+InstallDirRegKey HKLM "Software\Tsuzuri" "InstallDir"
 BrandingText "Tsuzuri"
 
 VIProductVersion "${VERSIONNUM}"
@@ -80,6 +87,7 @@ VIAddVersionKey "LegalCopyright" "Tsuzuri project"
 !insertmacro MUI_LANGUAGE "Japanese"
 
 Function .onInit
+  ; ユーザー設定とスタートメニューのショートカットはインストールしたユーザー単位
   SetShellVarContext current
 FunctionEnd
 
@@ -90,13 +98,29 @@ FunctionEnd
 Section "Tsuzuri (required)" SecMain
   SectionIn RO
 
+  ; 既存インストールの TSF DLL を先に登録解除してから上書きする（アップグレード）。
+  ; 実行中のアプリが DLL を使っている場合は、アプリを閉じてから実行するよう README に明記。
+  ${If} ${FileExists} "$INSTDIR\tsuzuri_tsf.dll"
+    DetailPrint "Unregistering previous Tsuzuri TSF DLL..."
+    ExecWait '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\tsuzuri_tsf.dll"' $0
+  ${EndIf}
+
   SetOutPath "$INSTDIR"
   SetOverwrite on
   File "${APP_EXE}"
+  File "${TSF_DLL}"
   File "${EXAMPLE_TOML}"
   File "${NOTICES}"
   File "${README}"
   File "${README_WINDOWS}"
+
+  DetailPrint "Registering Tsuzuri TSF DLL..."
+  ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\tsuzuri_tsf.dll"' $0
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP|MB_OK "Failed to register Tsuzuri TSF DLL (regsvr32 exit code $0). Installation aborted."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
 
   ; 初回のみユーザー設定の雛形を作る（既存の設定は上書きしない）
   CreateDirectory "$APPDATA\tsuzuri"
@@ -112,27 +136,32 @@ Section "Tsuzuri (required)" SecMain
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ${GetSize} "$INSTDIR\tsuzuri-win.exe" "/S=0K" $0 $1 $2
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "EstimatedSize" $0
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "EstimatedSize" $0
 
-  WriteRegStr HKCU "Software\Tsuzuri" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "Software\Tsuzuri" "Version" "${VERSION}"
+  WriteRegStr HKLM "Software\Tsuzuri" "InstallDir" "$INSTDIR"
+  WriteRegStr HKLM "Software\Tsuzuri" "Version" "${VERSION}"
 
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "DisplayName" "Tsuzuri"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "Publisher" "Fogrexon"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "DisplayIcon" "$INSTDIR\tsuzuri-win.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "NoModify" 1
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "NoRepair" 1
-
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "URLInfoAbout" "https://github.com/Fogrexon/tsuzuri"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "DisplayName" "Tsuzuri"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "Publisher" "Fogrexon"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "DisplayIcon" "$INSTDIR\tsuzuri-win.exe"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "NoModify" 1
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "NoRepair" 1
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "URLInfoAbout" "https://github.com/Fogrexon/tsuzuri"
 SectionEnd
 
 Section "Uninstall"
+  ; TSF 登録を先に解除する（CLSID / TSF プロファイルを削除）
+  ${If} ${FileExists} "$INSTDIR\tsuzuri_tsf.dll"
+    ExecWait '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\tsuzuri_tsf.dll"' $0
+  ${EndIf}
+
   Delete "$SMPROGRAMS\Tsuzuri.lnk"
   Delete "$INSTDIR\tsuzuri-win.exe"
+  Delete "$INSTDIR\tsuzuri_tsf.dll"
   Delete "$INSTDIR\tsuzuri.example.toml"
   Delete "$INSTDIR\NOTICES.txt"
   Delete "$INSTDIR\README.md"
@@ -140,7 +169,7 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri"
-  DeleteRegKey HKCU "Software\Tsuzuri"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri"
+  DeleteRegKey HKLM "Software\Tsuzuri"
   ; %APPDATA%\tsuzuri (tsuzuri.toml / learning.json) は意図的に残す
 SectionEnd

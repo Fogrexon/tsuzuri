@@ -21,6 +21,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$ExePath = "",
+    [string]$TsfDllPath = "",
     [string]$OutDir = ""
 )
 
@@ -33,12 +34,17 @@ $versionNum = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if (-not $ExePath) { $ExePath = Join-Path $repoRoot "target\release\tsuzuri-win.exe" }
+if (-not $TsfDllPath) { $TsfDllPath = Join-Path $repoRoot "target\release\tsuzuri_tsf.dll" }
 if (-not $OutDir) { $OutDir = Join-Path $repoRoot "dist" }
 
 if (-not (Test-Path $ExePath -PathType Leaf)) {
-    throw "Release exe not found: $ExePath (run 'cargo build --release -p tsuzuri-win' first)"
+    throw "Release exe not found: $ExePath (run 'cargo build --release -p tsuzuri-win -p tsuzuri-tsf' first)"
+}
+if (-not (Test-Path $TsfDllPath -PathType Leaf)) {
+    throw "TSF DLL not found: $TsfDllPath (run 'cargo build --release -p tsuzuri-win -p tsuzuri-tsf' first)"
 }
 $ExePath = (Resolve-Path $ExePath).Path
+$TsfDllPath = (Resolve-Path $TsfDllPath).Path
 
 if (-not (Test-Path $OutDir)) {
     New-Item -ItemType Directory -Path $OutDir | Out-Null
@@ -70,6 +76,9 @@ $defs = @(
 )
 if ($PSBoundParameters.ContainsKey('ExePath')) {
     $defs += "/DAPP_EXE=$ExePath"
+}
+if ($PSBoundParameters.ContainsKey('TsfDllPath')) {
+    $defs += "/DTSF_DLL=$TsfDllPath"
 }
 
 Write-Host "makensis: $makensis"

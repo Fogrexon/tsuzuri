@@ -1,6 +1,7 @@
 # Tsuzuri CI / Release
 #
 # - すべてのブランチ push と pull_request: Linux 単体試験 + Windows 単体試験 + NSIS インストーラの実機テスト
+#   （tsuzuri-win.exe と TSF TIP DLL tsuzuri_tsf.dll をビルドし、TSF COM 登録/解除まで確認）
 # - タグ push (v*): 上記に加えて private GitHub Release へ生成物を添付
 # - workflow_dispatch: 手動実行（Release はタグ ref のときだけ）
 #
@@ -73,12 +74,14 @@ jobs:
           cargo test --workspace --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo test failed with exit code $LASTEXITCODE" }
 
-      - name: Build tsuzuri-win.exe (release)
+      - name: Build tsuzuri-win.exe and tsuzuri_tsf.dll (release)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          cargo build --release --locked -p tsuzuri-win
+          cargo build --release --locked -p tsuzuri-win -p tsuzuri-tsf
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path .\target\release\tsuzuri-win.exe)) { throw "tsuzuri-win.exe not built" }
+          if (-not (Test-Path .\target\release\tsuzuri_tsf.dll)) { throw "tsuzuri_tsf.dll not built" }
 
       - name: Smoke test tsuzuri-win.exe --help
         shell: pwsh
@@ -147,6 +150,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           Copy-Item .\target\release\tsuzuri-win.exe .\dist\tsuzuri-win.exe -Force
+          Copy-Item .\target\release\tsuzuri_tsf.dll .\dist\tsuzuri_tsf.dll -Force
           $lines = Get-ChildItem .\dist -File |
             Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
             Sort-Object Name |
@@ -191,6 +195,7 @@ jobs:
           fi
           test -f "dist/Tsuzuri-Setup-$version.exe" || { echo "::error::installer missing: dist/Tsuzuri-Setup-$version.exe"; exit 1; }
           test -f dist/tsuzuri-win.exe || { echo "::error::tsuzuri-win.exe missing"; exit 1; }
+          test -f dist/tsuzuri_tsf.dll || { echo "::error::tsuzuri_tsf.dll missing"; exit 1; }
           test -f dist/SHA256SUMS.txt || { echo "::error::SHA256SUMS.txt missing"; exit 1; }
           cat dist/SHA256SUMS.txt
 
