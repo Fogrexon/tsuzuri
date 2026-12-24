@@ -1,0 +1,39 @@
+# Tsuzuri 設定サンプル
+# このファイルを `tsuzuri.toml` にコピーし、お使いのエンドポイントとモデル名を設定してください。
+#
+# 注意:
+# - Tsuzuri には既定のエンドポイントやモデル名が組み込まれていません。
+# - endpoint / model が未設定の場合はオフラインの FixedDummy エンジンで動作します。
+# - リモート（外部 URL）のエンドポイントを設定した場合、入力した読み・文脈（打鍵内容）が
+#   その外部サーバーへ送信されます。プライバシーポリシーを確認のうえ設定してください。
+
+[engine]
+# OpenAI 互換チャット補完 API のベース URL（末尾に /v1/chat/completions が付与されます）
+# ローカル llama.cpp サイドカーの例:
+# endpoint = "http://127.0.0.1:8080"
+# リモート OpenAI 互換 API の例（打鍵内容が外部送信されます）:
+# endpoint = "https://example.invalid/v1"
+endpoint = ""
+
+# 使用するモデル名（エンドポイント側で提供されているモデル ID を指定）
+model = ""
+
+# 認証が必要な場合の API キー。
+# 秘密鍵は設定ファイルに直書きせず、環境変数 `TSUZURI_API_KEY` での指定を推奨します。
+# api_key = ""
+
+# HTTP タイムアウト（ミリ秒）
+timeout_ms = 5000
+
+# 生成パラメータ
+temperature = 0.0
+max_tokens = 128
+
+[input]
+# 未変換（ひらがな入力中）に Enter を押したときの挙動:
+#   "convert_and_commit" : 変換エンジンへ渡して第1候補を即確定（既定）
+#   "commit_hiragana"    : 変換せずひらがなのまま確定
+enter_behavior = "convert_and_commit"
+
+# 1回の変換で要求する最大候補数
+max_candidates = 5
