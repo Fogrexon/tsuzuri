@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::core::{implement, Error, Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
     BOOL, CLASS_E_CLASSNOTAVAILABLE, E_FAIL, E_INVALIDARG, E_NOINTERFACE, HINSTANCE, HMODULE,
-    LPARAM, S_FALSE, S_OK, WPARAM,
+    LPARAM, RECT, S_FALSE, S_OK, WPARAM,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
@@ -47,6 +47,7 @@ use crate::bridge::{translate_tsf_vk, TsfEditOp, TsfTipCore};
 use crate::guid::{
     format_registry_guid, CLSID_TSUZURI_TIP, GUID_TSUZURI_PROFILE, LANGID_JAPANESE,
 };
+use crate::popup_win::TsfCandidatePopup;
 
 static DLL_REF_COUNT: AtomicU32 = AtomicU32::new(0);
 static DLL_MODULE: AtomicIsize = AtomicIsize::new(0);
@@ -77,6 +78,7 @@ struct TsuzuriEditSession {
     composition_slot: std::rc::Rc<RefCell<Option<ITfComposition>>>,
     composition_sink: ITfCompositionSink,
     ops: Vec<TsfEditOp>,
+    caret_rect_out: std::rc::Rc<RefCell<Option<RECT>>>,
 }
 
 impl ITfEditSession_Impl for TsuzuriEditSession_Impl {
@@ -101,6 +103,17 @@ impl ITfEditSession_Impl for TsuzuriEditSession_Impl {
                         let range = unsafe { comp.GetRange()? };
                         unsafe {
                             range.SetText(ec, 0, &wide)?;
+                        }
+                        // Capture exact screen-space caret rect from TSF view for candidate popup placement.
+                        if let Ok(view) = unsafe { self.context.GetActiveView() } {
+                            let mut rc = RECT::default();
+                            let mut clipped = BOOL(0);
+                            if unsafe { view.GetTextExt(ec, &range, &mut rc, &mut clipped) }.is_ok()
+                            {
+                                if let Ok(mut slot) = self.caret_rect_out.try_borrow_mut() {
+                                    *slot = Some(rc);
+                                }
+                            }
                         }
                     }
                 }
@@ -150,6 +163,7 @@ struct ActiveTipState {
     client_id: u32,
     core: TsfTipCore,
     composition: std::rc::Rc<RefCell<Option<ITfComposition>>>,
+    popup: Option<TsfCandidatePopup>,
 }
 
 #[implement(ITfTextInputProcessor, ITfKeyEventSink, ITfCompositionSink)]
@@ -181,17 +195,23 @@ impl ITfTextInputProcessor_Impl for TsuzuriTextService_Impl {
             keystroke_mgr.AdviseKeyEventSink(tid, &sink, true)?;
         }
 
+        let popup = TsfCandidatePopup::create(DLL_MODULE.load(Ordering::SeqCst));
+
         *self.state.borrow_mut() = Some(ActiveTipState {
             thread_mgr,
             client_id: tid,
             core: TsfTipCore::from_default_config(),
             composition: std::rc::Rc::new(RefCell::new(None)),
+            popup,
         });
         Ok(())
     }
 
     fn Deactivate(&self) -> windows::core::Result<()> {
         if let Some(active) = self.state.borrow_mut().take() {
+            if let Some(ref popup) = active.popup {
+                popup.hide();
+            }
             if let Ok(keystroke_mgr) = active.thread_mgr.cast::<ITfKeystrokeMgr>() {
                 unsafe {
                     let _ = keystroke_mgr.UnadviseKeyEventSink(active.client_id);
@@ -203,7 +223,16 @@ impl ITfTextInputProcessor_Impl for TsuzuriTextService_Impl {
 }
 
 impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
-    fn OnSetFocus(&self, _fforeground: BOOL) -> windows::core::Result<()> {
+    fn OnSetFocus(&self, fforeground: BOOL) -> windows::core::Result<()> {
+        if !fforeground.as_bool() {
+            if let Ok(guard) = self.state.try_borrow() {
+                if let Some(active) = guard.as_ref() {
+                    if let Some(ref popup) = active.popup {
+                        popup.hide();
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -245,17 +274,24 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
             return Ok(BOOL(0));
         };
 
-        let (eaten, ops, client_id, comp_slot) = {
+        let (eaten, ops, view_snapshot, client_id, comp_slot) = {
             let mut guard = self.state.borrow_mut();
             let Some(active) = guard.as_mut() else {
                 return Ok(BOOL(0));
             };
             match active.core.process_key(event) {
-                Ok((eaten, ops)) => (eaten, ops, active.client_id, std::rc::Rc::clone(&active.composition)),
+                Ok((eaten, ops)) => (
+                    eaten,
+                    ops,
+                    active.core.session().view(),
+                    active.client_id,
+                    std::rc::Rc::clone(&active.composition),
+                ),
                 Err(_) => return Ok(BOOL(0)),
             }
         };
 
+        let caret_rect_out = std::rc::Rc::new(RefCell::new(None));
         if !ops.is_empty() {
             let comp_sink: ITfCompositionSink = unsafe { self.cast()? };
             let edit_session: ITfEditSession = TsuzuriEditSession {
@@ -263,6 +299,7 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
                 composition_slot: comp_slot,
                 composition_sink: comp_sink,
                 ops,
+                caret_rect_out: std::rc::Rc::clone(&caret_rect_out),
             }
             .into();
             let _ = unsafe {
@@ -272,6 +309,19 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
                     TF_ES_SYNC | TF_ES_READWRITE,
                 )?
             };
+        }
+
+        // Update or hide the non-activating TSF candidate popup window.
+        let tsf_anchor = *caret_rect_out.borrow();
+        if let Ok(mut guard) = self.state.try_borrow_mut() {
+            if let Some(active) = guard.as_mut() {
+                if active.popup.is_none() {
+                    active.popup = TsfCandidatePopup::create(DLL_MODULE.load(Ordering::SeqCst));
+                }
+                if let Some(ref popup) = active.popup {
+                    popup.update(&view_snapshot, tsf_anchor);
+                }
+            }
         }
 
         Ok(BOOL(i32::from(eaten)))
@@ -301,9 +351,14 @@ impl ITfCompositionSink_Impl for TsuzuriTextService_Impl {
         _ecwrite: u32,
         _pcomposition: Option<&ITfComposition>,
     ) -> windows::core::Result<()> {
-        if let Some(active) = self.state.borrow_mut().as_mut() {
-            *active.composition.borrow_mut() = None;
-            active.core.on_composition_terminated();
+        if let Ok(mut guard) = self.state.try_borrow_mut() {
+            if let Some(active) = guard.as_mut() {
+                *active.composition.borrow_mut() = None;
+                active.core.on_composition_terminated();
+                if let Some(ref popup) = active.popup {
+                    popup.hide();
+                }
+            }
         }
         Ok(())
     }
