@@ -35,6 +35,14 @@ on:
         options:
           - 'true'
           - 'false'
+      run_real_model:
+        description: 'T-11 実モデル E2E（llama.cpp + 最終 GGUF、ダウンロードあり・既定 OFF）を実行する'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
 
 permissions:
   contents: read
@@ -148,6 +156,104 @@ jobs:
           "t07_direct=${{ steps.t07_direct.outcome }} t07_hiragana=${{ steps.t07_hiragana.outcome }} t07_llm=${{ steps.t07_llm.outcome }} t07_off=${{ steps.t07_off.outcome }} acceptance=${{ steps.acceptance.outcome }}"
           if ($failed) { exit 1 } else { exit 0 }
 
+
+  real-model:
+    name: Real model E2E (T-11, llama.cpp + GGUF)
+    if: ${{ github.event.inputs.run_real_model == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      LLAMA_TAG: b13712
+      LLAMA_ZIP: llama-b13712-bin-win-cpu-x64.zip
+      LLAMA_ZIP_SHA256: 6581956c33d377e206cb29090cbc36266412b47c2e9a20f710739e7f1ab3957a
+      MODEL_TAG: v0.2.0
+      MODEL_ASSET: zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf
+      MODEL_SHA256: 6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: environment info
+        shell: pwsh
+        run: |
+          "user=$(whoami) session=$([System.Diagnostics.Process]::GetCurrentProcess().SessionId) interactive=$([Environment]::UserInteractive)"
+          exit 0
+
+      - name: build tsuzuri-win and tsuzuri_tsf.dll
+        shell: pwsh
+        run: |
+          cargo build -p tsuzuri-win --release --locked
+          cargo build -p tsuzuri-tsf --release --locked
+
+      - name: Download llama.cpp pinned Windows CPU build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = Join-Path $env:RUNNER_TEMP 'tsuzuri-t11'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $zip = Join-Path $dir $env:LLAMA_ZIP
+          $url = "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA_TAG/$env:LLAMA_ZIP"
+          "downloading $url"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
+          "llama_zip_sha256=$sha bytes=$((Get-Item -LiteralPath $zip).Length)"
+          if ($sha -ne $env:LLAMA_ZIP_SHA256) { throw "llama.cpp zip SHA-256 mismatch: $sha" }
+          $dest = Join-Path $dir 'llama'
+          if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $server = Get-ChildItem -LiteralPath $dest -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
+          if (-not $server) { throw 'llama-server.exe not found in zip' }
+          "llama_server=$($server.FullName)"
+          "llama_server_sha256=$((Get-FileHash -LiteralPath $server.FullName -Algorithm SHA256).Hash.ToLower())"
+          "LLAMA_SERVER=$($server.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Download model asset from private release via GitHub API
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = Join-Path $env:RUNNER_TEMP 'tsuzuri-t11'
+          $apiBase = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          $auth = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'X-GitHub-Api-Version' = '2022-11-28'; 'User-Agent' = 'tsuzuri-ci' }
+          $rel = Invoke-RestMethod -Uri "$apiBase/releases/tags/$env:MODEL_TAG" -Headers $auth
+          $asset = $rel.assets | Where-Object { $_.name -eq $env:MODEL_ASSET } | Select-Object -First 1
+          if (-not $asset) { throw "release asset not found: $($env:MODEL_ASSET) (tag $($env:MODEL_TAG))" }
+          "model_asset_id=$($asset.id) expected_bytes=$($asset.size)"
+          $out = Join-Path $dir $env:MODEL_ASSET
+          $dlHeaders = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/octet-stream'; 'User-Agent' = 'tsuzuri-ci' }
+          Invoke-WebRequest -Uri "$apiBase/releases/assets/$($asset.id)" -Headers $dlHeaders -OutFile $out
+          $sha = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLower()
+          $len = (Get-Item -LiteralPath $out).Length
+          "model_sha256=$sha bytes=$len"
+          if ($sha -ne $env:MODEL_SHA256) { throw "model SHA-256 mismatch: $sha" }
+          "MODEL_PATH=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: T-11 real model E2E (llama-server + final GGUF, tsuzuri-win hook and TSF)
+        shell: pwsh
+        run: |
+          powershell.exe -STA -NoProfile -File tools\win\acceptance\Invoke-RealModelE2E.ps1 `
+            -ExePath target\release\tsuzuri-win.exe `
+            -SidecarBinary $env:LLAMA_SERVER `
+            -ModelPath $env:MODEL_PATH `
+            -ModelSha256 $env:MODEL_SHA256 `
+            -TsfDllPath target\release\tsuzuri_tsf.dll `
+            -LlamaTag $env:LLAMA_TAG -LlamaZipSha256 $env:LLAMA_ZIP_SHA256 `
+            -OutDir results\real-model
+          $code = $LASTEXITCODE
+          "real_model_exit=$code"
+          if (Test-Path results\real-model\report.md) { Get-Content results\real-model\report.md -Encoding UTF8 }
+          if (Test-Path results\real-model\diagnostics.txt) { Get-Content results\real-model\diagnostics.txt -Encoding UTF8 }
+          exit $code
+
+      - name: upload T-11 results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-real-model-results
+          path: results/real-model/
+          if-no-files-found: warn
 
   tray-settings:
     name: Tray + Settings E2E (T-10)
