@@ -347,6 +347,33 @@ function Wait-WindowGone {
     return (-not [TraySettingsNative]::IsWindow($Hwnd))
 }
 
+function Wait-SettingsControls {
+    param([IntPtr]$Hwnd, [int]$TimeoutMs = 8000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $c = Get-Controls -Hwnd $Hwnd
+        if ($null -ne (Get-ControlById -Controls $c -Id 201)) { return $c }
+        Start-Sleep -Milliseconds 100
+    }
+    return (Get-Controls -Hwnd $Hwnd)
+}
+
+function Wait-DialogControls {
+    param([IntPtr]$Hwnd, [int]$TimeoutMs = 5000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $c = Get-Controls -Hwnd $Hwnd
+        $hasStatic = $false; $hasButton = $false
+        foreach ($x in $c) {
+            if ($x.Class -eq 'Static' -and ([string]$x.Text).Trim() -ne '') { $hasStatic = $true }
+            if ($x.Class -eq 'Button') { $hasButton = $true }
+        }
+        if ($hasStatic -and $hasButton) { return $c }
+        Start-Sleep -Milliseconds 100
+    }
+    return (Get-Controls -Hwnd $Hwnd)
+}
+
 function Save-Screenshot {
     param([string]$Name)
     try {
@@ -582,7 +609,7 @@ Add-Check -Id 'T-10-01' -Case '--settings で設定ウィンドウが開く（�
     -Actual ("open=$open1 class=[$w1class] title=[$w1title] visible=$w1vis size=${w1w}x${w1h}")
 
 if ($open1) {
-    $c1 = Get-Controls -Hwnd $h1
+    $c1 = Wait-SettingsControls -Hwnd $h1
     Diag ("T-10-01 controls: " + (Format-ControlsSummary $c1))
     $labels1 = Get-LabelTexts -Controls $c1
     Save-Screenshot -Name 't10-settings-default.png'
@@ -685,8 +712,7 @@ if ($open1 -and $null -ne $c1) {
     $mbFound = ($mb -ne [IntPtr]::Zero)
     $mbTitle = ''; $mbText = ''; $mbButtons = @()
     if ($mbFound) {
-        Start-Sleep -Milliseconds 250
-        $mbChildren = Get-Controls -Hwnd $mb
+        $mbChildren = Wait-DialogControls -Hwnd $mb
         $mbTitle = [TraySettingsNative]::TitleOf($mb)
         $staticTexts = @()
         foreach ($mc in $mbChildren) {
@@ -782,7 +808,7 @@ if ($tomlExists) {
     $p2 = Start-TestProcess -Tag 't10-settings-reload' -ArgList @('--settings')
     $h2 = Wait-TopWindow -ProcId $p2.Proc.Id -ClassName 'TsuzuriSettingsWindowClass' -TimeoutMs 10000
     if ($h2 -ne [IntPtr]::Zero) {
-        $c2 = Get-Controls -Hwnd $h2
+        $c2 = Wait-SettingsControls -Hwnd $h2
         $r101 = Get-ChildTextById -Controls $c2 -Id 101
         $r102 = Get-ChildTextById -Controls $c2 -Id 102
         $r103 = Get-ControlById -Controls $c2 -Id 103
@@ -879,7 +905,7 @@ $menuWin1 = $null; $menuItems1 = @{}; $menuOk1 = $false; $menuClose1 = $false; $
 if ($trayOpen) {
     $menuWin1 = Open-TrayMenu -TrayHwnd $hTray -ProcId $p3.Proc.Id -TimeoutMs 6000
     if ($null -ne $menuWin1) {
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds 700
         $rawItems1 = [TraySettingsNative]::MenuItems($menuWin1.Hwnd)
         $menuDiag = ($rawItems1 -join ' ;; ')
         $menuItems1 = Get-MenuItemMap -MenuWin $menuWin1
@@ -945,7 +971,7 @@ if ($trayOpen) {
         $traySettingsOpen = $true
         Start-Sleep -Milliseconds 250
         $setWin = [TraySettingsNative]::TopWindows([uint32]$p3.Proc.Id) | Where-Object { $_.Hwnd -eq $hSet } | Select-Object -First 1
-        $cSet = Get-Controls -Hwnd $hSet
+        $cSet = Wait-SettingsControls -Hwnd $hSet
         $labelsSet = Get-LabelTexts -Controls $cSet
         $savePathLabel = ('保存先: ' + $script:TrayConfigPath)
         $hasPath = ($labelsSet -contains $savePathLabel)
