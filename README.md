@@ -184,28 +184,40 @@ regsvr32 target\release\tsuzuri_tsf.dll
 regsvr32 /u target\release\tsuzuri_tsf.dll
 ```
 
-## 微調整モデル（タイポ修復 LoRA）
+## 微調整モデル（フル微調整・タイポ修復）
 
-入力調査が作成したタイポ修復用の派生モデルを、private Release の資産として別途配布しています
-（インストーラには同梱しません）。
+入力調査が作成・確定したタイポ修復用の派生モデルを、private Release の資産として別途配布しています
+（インストーラには同梱しません）。総指揮決定により、本モデルを Tsuzuri の既定（推奨）モデルとします
+（`jinen-v2-small` はフォールバック候補。コード自体はモデル名を固定しません）。
 
-- 名前: `zenz-v3.2-small-tsuzuri-typo-lora-r16`（GGUF Q8_0）
-- 資産: `zenz-v3.2-small-tsuzuri-typo-lora-r16-Q8_0.gguf`（98,973,216 bytes）
-- SHA-256: `85971f5edc25c4109531087f11b227f62c0cb66a77bd684b645bc61d29699110`
+- 名前: `zenz-v3.2-small-tsuzuri-typo`（構成 `full_c2` = フル微調整）
+- 資産: `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`（98,973,216 bytes）
+- SHA-256: `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04`
+- 状態: 最終採用（W1156 採用 / W1168 確定、2026-12-25）
 - ベース: Keita Miwa 氏の [zenz-v3.2-small](https://huggingface.co/Miwa-Keita/zenz-v3.2-small)（CC BY-SA 4.0）。
-- 変更点: zenz-v3.2-small への LoRA 微調整（r=16、`c_attn`/`c_proj`/`c_fc`・全 12 層）→ マージ →
-  GGUF Q8_0 化。目的はローマ字タイポ由来の読み誤りを含むカタカナ入力からの変換修復。
+- 変更点: 全パラメータ（90,450,432）のフル微調整（LoRA ではない）→ マージ → GGUF Q8_0 量子化。
+  base → big 396,448 対 × 1 epoch（lr 8e-5）→ cont 298,574 対 × 1 epoch（lr 6e-5）→
+  cont 298,574 対 × 1 epoch（lr 4e-5）= `full_c2`。目的はローマ字タイポ由来の読み誤りを含む
+  カタカナ入力からの変換修復。
+- 評価（held-out 200 文、Q8_0、temperature 0）: clean CER **1.32%** / typo1 **5.37%** /
+  typo2 **10.87%** / typo10 **26.14%**、p95 30 字 clean **18.9ms**・typo1 **20.4ms**
+  （ベース: clean 1.68% / typo1 10.97%）。typo1 の目標 5.0% は +0.37pt 未達だが、
+  jinen との clean 差 0.13pt より typo 改善が大きいため既定モデルに採用。
 - 学習データ: [zenz-v2.5-dataset](https://huggingface.co/datasets/Miwa-Keita/zenz-v2.5-dataset)
   （`train_wikipedia.jsonl` CC BY-SA 4.0、`train_llm-jp-corpus-v3.jsonl` ODC-BY 1.0 / Common Crawl ToU）。
-  タイポを注入した合成 SFT 対（合計 816,239 対）で学習。
+  合成タイポ対 695,022 対（big 396,448 + cont 298,574）で学習。
 - ライセンス: **CC BY-SA 4.0**（派生モデルも同一ライセンスで提供。表示・ShareAlike が必要。
   Tsuzuri 本体の MIT/Apache-2.0 は適用されません）。
-- 状態: 2026-12-24 時点の最終候補（入力調査の最終確定待ち。確定したら名前・SHA-256 を更新）。
-  総指揮方針により、入力調査の最終結果で最良の微調整モデルを Tsuzuri の既定モデルとする予定。
-- 対応するソース: 学習・データ生成スクリプトのスナップショットを Release 資産
-  `tsuzuri-zenz-finetune-source-20261224.tar.gz` に同梱。
+- 対応するソース: 学習・データ生成スクリプトと full 微調整設定のスナップショットを Release 資産
+  `tsuzuri-zenz-finetune-source-20261225.tar.gz` に同梱。
+- **private Release のダウンロード制約**: 資産のダウンロードには GitHub の認証（ログインまたは
+  リポジトリの読取権限）が必要。サイドカーの自動ダウンロード URL は `model_download_url` /
+  `TSUZURI_SIDECAR_MODEL_URL` で設定できるが、認証ヘッダーを付与する機能はないため、
+  private Release の資産 URL をそのまま設定しても取得できない。認証付きで手動取得して
+  `model_path` に置くか、承認を得て到達可能な場所にホスティングする
+  （外部公開・ホスティングは総指揮/ユーザーの承認が必要）。
 
-出典・変更点・データクレジット・対応するソース（学習スクリプト）の詳細は
+出典・変更点・データクレジット・評価値・対応するソース（学習スクリプト）の詳細は
 [docs/MODEL_CARD.md](docs/MODEL_CARD.md) と [packaging/windows/NOTICES.txt](packaging/windows/NOTICES.txt)
 を参照してください。ライセンス全文は [licenses/CC-BY-SA-4.0.txt](licenses/CC-BY-SA-4.0.txt) です。
 

@@ -40,13 +40,15 @@ OpenAI 互換エンドポイント（例: `llama-server`）に接続してくだ
 jinen-v2・zenz-v3.2 を利用・再配布する場合は CC BY-SA 4.0 の表示・継承条件に
 従ってください。詳細は同梱の `NOTICES.txt` を参照してください。
 
-Tsuzuri 用に微調整した派生モデル `zenz-v3.2-small-tsuzuri-typo-lora-r16`
-（`zenz-v3.2-small-tsuzuri-typo-lora-r16-Q8_0.gguf`、CC BY-SA 4.0）も
+Tsuzuri 用にフル微調整した最終モデル `zenz-v3.2-small-tsuzuri-typo`
+（`zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`、98,973,216 bytes、
+SHA-256 `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04`、CC BY-SA 4.0）も
 private Release の資産として別途配布しています（このインストーラには含まれません）。
-ベースは Keita Miwa 氏の zenz-v3.2-small（CC BY-SA 4.0）で、LoRA 微調整と GGUF Q8_0 化を
-行った派生モデルです。利用・再配布時は CC BY-SA 4.0 の表示・ShareAlike 条件に従ってください。
-出典・変更点・学習データ・対応するソースは `NOTICES.txt` とリポジトリの
-`docs/MODEL_CARD.md` を参照してください。
+ベースは Keita Miwa 氏の zenz-v3.2-small（CC BY-SA 4.0）で、全パラメータのフル微調整と
+GGUF Q8_0 化を行った派生モデルです（タイポ修復、既定の推奨モデル）。
+private Release の資産ダウンロードには GitHub の認証が必要です。利用・再配布時は
+CC BY-SA 4.0 の表示・ShareAlike 条件に従ってください。出典・変更点・学習データ・
+評価値・対応するソースは `NOTICES.txt` とリポジトリの `docs/MODEL_CARD.md` を参照してください。
 
 ## アップグレード
 
