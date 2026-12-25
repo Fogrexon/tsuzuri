@@ -27,6 +27,14 @@ on:
         options:
           - 'true'
           - 'false'
+      run_tray:
+        description: 'T-10（タスクトレイ常駐・設定画面）の実機テストを実行する'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
 
 permissions:
   contents: read
@@ -140,6 +148,44 @@ jobs:
           "t07_direct=${{ steps.t07_direct.outcome }} t07_hiragana=${{ steps.t07_hiragana.outcome }} t07_llm=${{ steps.t07_llm.outcome }} t07_off=${{ steps.t07_off.outcome }} acceptance=${{ steps.acceptance.outcome }}"
           if ($failed) { exit 1 } else { exit 0 }
 
+
+  tray-settings:
+    name: Tray + Settings E2E (T-10)
+    if: ${{ github.event.inputs.run_tray != 'false' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: environment info
+        shell: pwsh
+        run: |
+          "user=$(whoami) session=$([System.Diagnostics.Process]::GetCurrentProcess().SessionId) interactive=$([Environment]::UserInteractive)"
+          "notepad=$((Get-Command notepad -ErrorAction SilentlyContinue).Source)"
+          exit 0
+
+      - name: build tsuzuri-win
+        shell: pwsh
+        run: cargo build -p tsuzuri-win --release --locked
+
+      - name: T-10 tray + settings E2E
+        shell: pwsh
+        run: |
+          powershell.exe -STA -NoProfile -File tools\win\acceptance\Invoke-TraySettingsE2E.ps1 `
+            -ExePath target\release\tsuzuri-win.exe -OutDir results\tray-settings
+          $code = $LASTEXITCODE
+          "tray_settings_exit=$code"
+          if (Test-Path results\tray-settings\report.md) { Get-Content results\tray-settings\report.md -Encoding UTF8 }
+          if (Test-Path results\tray-settings\diagnostics.txt) { Get-Content results\tray-settings\diagnostics.txt -Encoding UTF8 }
+          exit $code
+
+      - name: upload T-10 results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-tray-settings-results
+          path: results/tray-settings/
+          if-no-files-found: warn
 
   tsf:
     name: TSF TIP E2E (T-09)
