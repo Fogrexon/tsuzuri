@@ -132,6 +132,19 @@ public class T11Native
     {
         return PostMessage(h, 0x0111, (IntPtr)id, IntPtr.Zero);
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+    [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+    public static IntPtr OpenProcessHandle(uint pid) { return OpenProcess(0x1000, false, pid); }
+    public static int ProcessExitCode(IntPtr h)
+    {
+        if (h == IntPtr.Zero) return -1;
+        uint code;
+        if (GetExitCodeProcess(h, out code)) return unchecked((int)code);
+        return -1;
+    }
+    public static void CloseProcessHandle(IntPtr h) { if (h != IntPtr.Zero) CloseHandle(h); }
 }
 '@
 if (-not ('T11Native' -as [type])) { Add-Type -TypeDefinition $cs -Language CSharp }
@@ -239,6 +252,12 @@ function Read-SharedText {
             return $sr.ReadToEnd()
         } finally { $fs.Dispose() }
     } catch { return '' }
+}
+
+function Strip-Ansi {
+    param([string]$Text)
+    if ($null -eq $Text) { return '' }
+    return ($Text -replace '\x1b\[[0-9;]*[A-Za-z]', '')
 }
 
 function Get-FreeTcpPort {
@@ -380,6 +399,7 @@ $envNames = @('TSUZURI_API_KEY', 'TSUZURI_CONFIG', 'TSUZURI_ENDPOINT', 'TSUZURI_
 foreach ($n in $envNames) { Remove-Item -Path ("Env:" + $n) -ErrorAction SilentlyContinue }
 
 $script:Ime = $null
+$script:ImeHandle = [IntPtr]::Zero
 $script:SidecarPid = 0
 $script:TsfLlama = $null
 $script:Notepad = $null
@@ -463,7 +483,8 @@ $script:Ime = Start-Process -FilePath $script:Exe -ArgumentList $joined `
     -RedirectStandardOutput $script:OutLogPath -RedirectStandardError $script:ErrLogPath `
     -PassThru -WindowStyle Hidden
 $imePid = $script:Ime.Id
-Diag ("tsuzuri-win pid=" + $imePid)
+$script:ImeHandle = [T11Native]::OpenProcessHandle([uint32]$imePid)
+Diag ("tsuzuri-win pid=" + $imePid + " handle=" + $script:ImeHandle.ToInt64())
 
 # --- T-11-02 起動・常駐・フック起動 ---
 $hookActive = $false
@@ -502,8 +523,10 @@ if ($script:Ime.HasExited) {
     Diag ("stderr tail: " + ((Read-SharedText -Path $script:ErrLogPath) -split "`r?`n" | Select-Object -Last 10) -join ' / ')
 }
 
-$outLog = Read-SharedText -Path $script:OutLogPath
-$errLog = Read-SharedText -Path $script:ErrLogPath
+$outLogRaw = Read-SharedText -Path $script:OutLogPath
+$errLogRaw = Read-SharedText -Path $script:ErrLogPath
+$outLog = Strip-Ansi $outLogRaw
+$errLog = Strip-Ansi $errLogRaw
 $engineLocal = ($outLog -match 'engine="?LocalLlama')
 $sidecarHealthyLog = ($outLog -match 'sidecar started and healthy') -or ($outLog -match 'sidecar_status=Some\("healthy')
 $sidecarInitLog = ($outLog -match 'ローカル OpenAI 互換エンドポイント')
@@ -586,14 +609,12 @@ Add-Check -Id 'T-11-06' -Case 'テスト用エディタ: nihongo + Enter → 実
 
 # --- T-11-07 実モデル推論の証跡 ---
 $mAfter1 = Get-MetricsSnapshot -Url $metricsUrl -SavePath (Join-Path $script:OutDir 't11-metrics-after1.txt')
-$outLog2 = Read-SharedText -Path $script:OutLogPath
-$errLog2 = Read-SharedText -Path $script:ErrLogPath
-$inferLog = ($outLog2 + "`n" + $errLog2) -match ('prompt eval time|slot\s+launch_slot_|print_timing')
 $metricsUp1 = ($mAfter1.Ok -and ($mAfter1.PromptTokens -gt $mBefore.PromptTokens) -and ($mAfter1.Decode -gt $mBefore.Decode))
-Add-Check -Id 'T-11-07' -Case '実モデルが応答した証跡: llama-server の prompt_tokens_total / n_decode_total が増加し、推論ログがある' `
-    -Pass ($metricsUp1 -and $inferLog) `
-    -Expected ('prompt_tokens_total > ' + $mBefore.PromptTokens + '、n_decode_total > ' + $mBefore.Decode + '、推論ログあり') `
-    -Actual ("promptTokens " + $mBefore.PromptTokens + " -> " + $mAfter1.PromptTokens + "、decode " + $mBefore.Decode + " -> " + $mAfter1.Decode + "、inferLog=$inferLog")
+Add-Check -Id 'T-11-07' -Case '実モデルが応答した証跡: llama-server の prompt_tokens_total / n_decode_total が増加する（/metrics）' `
+    -Pass $metricsUp1 `
+    -Expected ('prompt_tokens_total > ' + $mBefore.PromptTokens + '、n_decode_total > ' + $mBefore.Decode) `
+    -Actual ("promptTokens " + $mBefore.PromptTokens + " -> " + $mAfter1.PromptTokens + "、decode " + $mBefore.Decode + " -> " + $mAfter1.Decode) `
+    -Detail 'サイドカーの llama-server は Stdio::null で起動されるため llama-server 自身のログは収集されない。実モデルの応答は /metrics の増加・/v1/models・子プロセス・engine=LocalLlama で確認する。'
 Diag ("metrics after1: prompt=" + $mAfter1.PromptTokens + " decode=" + $mAfter1.Decode)
 
 # --- T-11-08 ashita + Enter → 明日（FixedDummy の辞書に無い語） ---
@@ -653,7 +674,7 @@ if (-not $script:Ime.HasExited) {
         Diag "posting WM_COMMAND 1004 to tray host for graceful exit"
         [void][T11Native]::PostCommand($trayHwnd, 1004)
         $graceful = $script:Ime.WaitForExit(15000)
-        if ($graceful) { $script:Ime.Refresh(); $imeExit = $script:Ime.ExitCode }
+        if ($graceful) { $imeExit = [T11Native]::ProcessExitCode($script:ImeHandle) }
     } else { Diag 'tray host window not found; will stop process' }
     if (-not $graceful) {
         try { if (-not $script:Ime.HasExited) { Stop-Process -Id $imePid -Force -ErrorAction SilentlyContinue } } catch { }
@@ -854,25 +875,29 @@ if (-not $tsfReady) {
         -Actual ("edit=[$tsfOut2] enterToCommitMs=" + [Math]::Round($tsfMs2, 1) + " err=" + $tsfErr)
     $tsfMetricsSeen = ($null -ne $tsfM0 -and $null -ne $tsfM1 -and $null -ne $tsfM2 -and $tsfM0.Ok -and $tsfM1.Ok -and $tsfM2.Ok)
     $tsfMetricsUp = ($tsfMetricsSeen -and ($tsfM1.PromptTokens -gt $tsfM0.PromptTokens) -and ($tsfM2.PromptTokens -gt $tsfM1.PromptTokens))
-    Add-Check -Id 'T-11-14' -Case 'TSF 経由の変換で llama-server の metrics が増加する（実モデルへ届いた証跡）' `
-        -Pass ($tsfMetricsUp -and $tsfLlamaStarted) `
-        -Expected 'TSF の 2 回の変換で prompt_tokens_total が単調増加' `
+    $tsfLlamaLog = Strip-Ansi (Read-SharedText -Path (Join-Path $script:OutDir 'tsf-llama.stderr.log'))
+    $tsfInferLog = ($tsfLlamaLog -match 'prompt eval time|slot\s+launch_slot_|print_timing')
+    Add-Check -Id 'T-11-14' -Case 'TSF 経由の変換で llama-server の metrics が増加し、llama-server の推論ログが残る（実モデルへ届いた証跡）' `
+        -Pass ($tsfMetricsUp -and $tsfLlamaStarted -and $tsfInferLog) `
+        -Expected 'TSF の 2 回の変換で prompt_tokens_total が単調増加、tsf-llama.stderr.log に推論ログ' `
         -Actual ("llamaReady=$tsfLlamaStarted metricsSeen=$tsfMetricsSeen promptTokens=" +
-            $(if ($tsfMetricsSeen) { "$($tsfM0.PromptTokens) -> $($tsfM1.PromptTokens) -> $($tsfM2.PromptTokens)" } else { 'n/a' }))
+            $(if ($tsfMetricsSeen) { "$($tsfM0.PromptTokens) -> $($tsfM1.PromptTokens) -> $($tsfM2.PromptTokens)" } else { 'n/a' }) +
+            " inferLog=$tsfInferLog")
 }
 
 # --- T-11-16 生ログ・trace の保存 ---
 $traceTxt = Read-SharedText -Path $script:TracePath
 $hasHookKey = $traceTxt.Contains('"event":"hook_key"')
 $hasSendInput = $traceTxt.Contains('"event":"send_input"')
-$finalOut = Read-SharedText -Path $script:OutLogPath
-$finalErr = Read-SharedText -Path $script:ErrLogPath
-$hasInferLog = (($finalOut + "`n" + $finalErr) -match 'prompt eval time|slot\s+launch_slot_|print_timing')
+$metricsSaved = (Test-Path -LiteralPath (Join-Path $script:OutDir 't11-metrics-before.txt')) -and
+                (Test-Path -LiteralPath (Join-Path $script:OutDir 't11-metrics-after1.txt')) -and
+                (Test-Path -LiteralPath (Join-Path $script:OutDir 't11-metrics-after2.txt')) -and
+                (Test-Path -LiteralPath (Join-Path $script:OutDir 't11-v1-models.json'))
 $shotOk = Test-Path -LiteralPath (Join-Path $script:OutDir 't11-converted.png')
-Add-Check -Id 'T-11-16' -Case '生ログ・trace・スクリーンショットが保存されている（hook_key / send_input、推論ログ、変換画面）' `
-    -Pass ($hasHookKey -and $hasSendInput -and $hasInferLog -and $shotOk) `
-    -Expected 'trace に hook_key と send_input、stdout/stderr に推論ログ、t11-converted.png' `
-    -Actual ("hookKey=$hasHookKey sendInput=$hasSendInput inferLog=$hasInferLog screenshot=$shotOk traceBytes=$($traceTxt.Length)")
+Add-Check -Id 'T-11-16' -Case '生ログ・trace・metrics・スクリーンショットが保存されている（hook_key / send_input、metrics、v1/models、変換画面）' `
+    -Pass ($hasHookKey -and $hasSendInput -and $metricsSaved -and $shotOk) `
+    -Expected 'trace に hook_key と send_input、metrics/v1-models の保存、t11-converted.png' `
+    -Actual ("hookKey=$hasHookKey sendInput=$hasSendInput metricsSaved=$metricsSaved screenshot=$shotOk traceBytes=$($traceTxt.Length)")
 
 } else {
     Diag '前提チェックに失敗したため、本体のテストは実行しません'
@@ -882,6 +907,8 @@ Add-Check -Id 'T-11-16' -Case '生ログ・trace・スクリーンショット�
 }
 
 } finally {
+    # プロセスハンドル
+    try { if ($script:ImeHandle -ne [IntPtr]::Zero) { [T11Native]::CloseProcessHandle($script:ImeHandle); $script:ImeHandle = [IntPtr]::Zero } } catch { }
     # エディタ
     try { if ($script:EditorForm) { $script:EditorForm.Close(); $script:EditorForm.Dispose() } } catch { }
     # notepad / テストプロセス
