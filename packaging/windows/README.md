@@ -123,8 +123,8 @@ TSF の実際の入力動作（T-01〜T-08）は入力試験の担当で、本 C
 cargo test --workspace --locked
 cargo build --release --locked -p tsuzuri-win -p tsuzuri-tsf
 .\target\release\tsuzuri-win.exe --help
-.\packaging\windows\build-installer.ps1 -Version 0.1.0
-.\packaging\windows\test-installer.ps1 -SetupPath .\dist\Tsuzuri-Setup-0.1.0.exe
+.\packaging\windows\build-installer.ps1 -Version 0.2.0
+.\packaging\windows\test-installer.ps1 -SetupPath .\dist\Tsuzuri-Setup-0.2.0.exe
 ```
 
 ## 検証状況
