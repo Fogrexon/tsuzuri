@@ -80,6 +80,7 @@ public class TraySettingsNative
     public const uint BM_CLICK = 0x00F5;
     public const uint CB_GETCURSEL = 0x0147;
     public const uint CB_SETCURSEL = 0x014E;
+    public const uint EM_GETPASSWORDCHAR = 0x00D2;
     public const uint MN_GETHMENU = 0x01E1;
     public const uint MF_BYPOSITION = 0x0400;
     public const uint WM_APP = 0x8000;
@@ -120,6 +121,9 @@ public class TraySettingsNative
     public static void SetCheck(IntPtr h, bool on) { SendMessage(h, BM_SETCHECK, (IntPtr)(on ? 1 : 0), IntPtr.Zero); }
     public static int GetComboIndex(IntPtr h) { return (int)SendMessage(h, CB_GETCURSEL, IntPtr.Zero, IntPtr.Zero); }
     public static void SetComboIndex(IntPtr h, int idx) { SendMessage(h, CB_SETCURSEL, (IntPtr)idx, IntPtr.Zero); }
+    public static int GetPasswordChar(IntPtr h) { return (int)SendMessage(h, EM_GETPASSWORDCHAR, IntPtr.Zero, IntPtr.Zero); }
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int n);
+    public static bool HasPasswordStyle(IntPtr h) { return ((GetWindowLongPtr(h, -16).ToInt64()) & 0x0020) != 0; }
 
     private static WinInfo MakeWin(IntPtr h)
     {
@@ -816,7 +820,7 @@ Add-Check -Id 'T-10-07' -Case '保存内容が %APPDATA%\tsuzuri\tsuzuri.toml �
 
 # --- T-10-08: 再起動（--settings 再実行）で保存値が読み込まれる ---
 $p2 = $null; $h2 = [IntPtr]::Zero; $reloadedOk = $false; $reloadActual = 'not-run'
-$cancelOk = $false
+$roundtripOk = $false
 if ($tomlExists) {
     $p2 = Start-TestProcess -Tag 't10-settings-reload' -ArgList @('--settings')
     $h2 = Wait-TopWindow -ProcId $p2.Proc.Id -ClassName 'TsuzuriSettingsWindowClass' -TimeoutMs 10000
@@ -825,7 +829,7 @@ if ($tomlExists) {
         $r101 = Get-ChildTextById -Controls $c2 -Id 101
         $r102 = Get-ChildTextById -Controls $c2 -Id 102
         $r103 = Get-ControlById -Controls $c2 -Id 103
-        $r104 = Get-ChildTextById -Controls $c2 -Id 104
+        $r104c = Get-ControlById -Controls $c2 -Id 104
         $r105 = Get-ControlById -Controls $c2 -Id 105
         $r106 = Get-ChildTextById -Controls $c2 -Id 106
         $r107 = Get-ChildTextById -Controls $c2 -Id 107
@@ -835,11 +839,13 @@ if ($tomlExists) {
         $r111 = Get-ChildTextById -Controls $c2 -Id 111
         $r112 = Get-ControlById -Controls $c2 -Id 112
         $r113 = Get-ControlById -Controls $c2 -Id 113
+        $pwdChar = if ($null -ne $r104c) { [TraySettingsNative]::GetPasswordChar($r104c.Hwnd) } else { 0 }
+        $pwdMasked = if ($null -ne $r104c) { [TraySettingsNative]::HasPasswordStyle($r104c.Hwnd) } else { $false }
         $reloadMismatch = @()
         if ($r101 -ne $REMOTE_ENDPOINT) { $reloadMismatch += "101=[$r101]" }
         if ($r102 -ne $DUMMY_MODEL) { $reloadMismatch += "102=[$r102]" }
         if ($null -eq $r103 -or [int]$r103.ComboIndex -ne 1) { $reloadMismatch += "103=[$(if ($r103) { $r103.ComboIndex } else { 'missing' })]" }
-        if ($r104 -ne $DUMMY_API_KEY) { $reloadMismatch += "104=[mismatch len=$($r104.Length) val=$r104]" }
+        if (-not $pwdMasked) { $reloadMismatch += '104=not-masked' }
         if ($null -eq $r105 -or [int]$r105.Check -ne 1) { $reloadMismatch += "105=[$(if ($r105) { $r105.Check } else { 'missing' })]" }
         if ($r106 -ne 'C:\dummy\llama-server.exe') { $reloadMismatch += "106=[$r106]" }
         if ($r107 -ne 'C:\dummy\model.gguf') { $reloadMismatch += "107=[$r107]" }
@@ -850,16 +856,34 @@ if ($tomlExists) {
         if ($null -eq $r112 -or [int]$r112.Check -ne 0) { $reloadMismatch += "112=[$(if ($r112) { $r112.Check } else { 'missing' })]" }
         if ($null -eq $r113 -or [int]$r113.ComboIndex -ne 1) { $reloadMismatch += "113=[$(if ($r113) { $r113.ComboIndex } else { 'missing' })]" }
         $reloadedOk = ($reloadMismatch.Count -eq 0)
-        $reloadActual = ("mismatch=[" + ($reloadMismatch -join ' ; ') + "]")
+        $reloadActual = ("mismatch=[" + ($reloadMismatch -join ' ; ') + "] maskedStyle=$pwdMasked pwdChar=0x" + ('{0:X}' -f $pwdChar))
         Save-Screenshot -Name 't10-settings-reloaded.png'
-        # キャンセルで閉じる
-        [void][TraySettingsNative]::PostCommand($h2, 202)
+        # 無編集のまま保存し直す（API キーが読み込まれていなければ保存で消えるため、ラウンドトリップで保持を確認する）
+        [void][TraySettingsNative]::PostCommand($h2, 201)
+        $mb2 = [IntPtr]::Zero
+        $sw2 = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($sw2.ElapsedMilliseconds -lt 6000) {
+            $mb2 = [TraySettingsNative]::FindTopWindow([uint32]$p2.Proc.Id, '#32770', '')
+            if ($mb2 -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $mb2Found = ($mb2 -ne [IntPtr]::Zero)
+        if ($mb2Found) {
+            $mb2c = Wait-DialogControls -Hwnd $mb2
+            $ok2 = $null
+            foreach ($mc in $mb2c) { if ($mc.Class -eq 'Button') { $ok2 = $mc; break } }
+            if ($null -ne $ok2) { [void][TraySettingsNative]::PostClick($ok2.Hwnd) }
+            else { [void][TraySettingsNative]::PostCommand($mb2, 1) }
+        }
         $exited2 = Wait-ProcExit -Entry $p2 -TimeoutMs 8000
         $exit2 = if ($exited2) { $p2.Proc.ExitCode } else { -1 }
         if (-not $exited2) { $script:LifecycleOk = $false; Stop-TestProcess -Entry $p2 }
-        $shaAfterCancel = Get-FileSha -Path $script:DefaultConfigPath
-        $cancelOk = ($exited2 -and ($exit2 -eq 0) -and ($shaAfterCancel -eq $shaAfterSave))
-        $reloadActual += (" exit=$exit2 unchanged=" + ($shaAfterCancel -eq $shaAfterSave))
+        $tmAfter = Read-TomlFlat -Path $script:DefaultConfigPath
+        $rtApi = Get-TomlStr $tmAfter 'engine.api_key'
+        $rtEndpoint = Get-TomlStr $tmAfter 'engine.endpoint'
+        $rtArgs = (Get-TomlArray $tmAfter 'sidecar.extra_args') -join ' '
+        $roundtripOk = ($mb2Found -and $exited2 -and ($exit2 -eq 0) -and ($rtApi -eq $DUMMY_API_KEY) -and ($rtEndpoint -eq $REMOTE_ENDPOINT) -and ($rtArgs -eq '--ctx-size 512 -ngl 99'))
+        $reloadActual += " | resave: mb=$mb2Found exit=$exit2 apiKeyKept=$($rtApi -eq $DUMMY_API_KEY) endpointKept=$($rtEndpoint -eq $REMOTE_ENDPOINT) argsKept=$($rtArgs -eq '--ctx-size 512 -ngl 99')"
     } else {
         $script:LifecycleOk = $false
         $reloadActual = 'window not open'
@@ -868,10 +892,33 @@ if ($tomlExists) {
 } else {
     $reloadActual = 'config not saved'
 }
-Add-Check -Id 'T-10-08' -Case '--settings の再起動で保存値が読み込まれる（API キー含む）／キャンセルでファイル不変・exit 0' `
-    -Pass ($reloadedOk -and $cancelOk) `
-    -Expected '前回保存した全値がコントロールに表示、キャンセルで設定ファイルのハッシュ不変' `
+Add-Check -Id 'T-10-08' -Case '--settings の再起動で保存値が読み込まれる（非秘密項目の表示・API キーはマスク表示、無編集で保存し直しても保持）' `
+    -Pass ($reloadedOk -and $roundtripOk) `
+    -Expected '前回保存した全非秘密項目が表示、104 は ES_PASSWORD（EM_GETPASSWORDCHAR≠0）、再保存で API キー等が保持' `
     -Actual $reloadActual
+
+# --- T-10-09: 設定画面をキャンセルで閉じるとファイルは変更されない ---
+$p4 = Start-TestProcess -Tag 't10-settings-cancel' -ArgList @('--settings')
+$h4 = Wait-TopWindow -ProcId $p4.Proc.Id -ClassName 'TsuzuriSettingsWindowClass' -TimeoutMs 10000
+$cancelOk = $false; $cancelActual = 'window not open'
+if ($h4 -ne [IntPtr]::Zero) {
+    [void](Wait-SettingsControls -Hwnd $h4)
+    $shaBeforeCancel = Get-FileSha -Path $script:DefaultConfigPath
+    [void][TraySettingsNative]::PostCommand($h4, 202)
+    $exited4 = Wait-ProcExit -Entry $p4 -TimeoutMs 8000
+    $exit4 = if ($exited4) { $p4.Proc.ExitCode } else { -1 }
+    if (-not $exited4) { $script:LifecycleOk = $false; Stop-TestProcess -Entry $p4 }
+    $shaAfterCancel = Get-FileSha -Path $script:DefaultConfigPath
+    $cancelOk = ($exited4 -and ($exit4 -eq 0) -and ($shaAfterCancel -eq $shaBeforeCancel))
+    $cancelActual = "exit=$exit4 fileUnchanged=$($shaAfterCancel -eq $shaBeforeCancel)"
+} else {
+    $script:LifecycleOk = $false
+    Stop-TestProcess -Entry $p4
+}
+Add-Check -Id 'T-10-09' -Case '設定画面をキャンセルで閉じると exit 0 で、設定ファイルは変更されない' `
+    -Pass $cancelOk `
+    -Expected 'キャンセルで exit 0、tsuzuri.toml のハッシュ不変' `
+    -Actual $cancelActual
 
 # ===========================================================================
 # パート B: 常駐モードのトレイ常駐とトレイ経由の設定画面
@@ -889,12 +936,12 @@ if ($trayOpen) {
     if ($trayWin) { $trayTitle = $trayWin.Title; $trayVis = $trayWin.Visible }
 }
 $procAlive = (-not $p3.Proc.HasExited)
-Add-Check -Id 'T-10-09' -Case '常駐起動でトレイホストウィンドウ（TsuzuriTrayHostClass）が生成され、プロセスが生存する' `
+Add-Check -Id 'T-10-10' -Case '常駐起動でトレイホストウィンドウ（TsuzuriTrayHostClass）が生成され、プロセスが生存する' `
     -Pass ($trayOpen -and ($trayTitle -eq 'Tsuzuri Tray Host') -and $procAlive) `
     -Expected '非表示トップレベルウィンドウ TsuzuriTrayHostClass / タイトル Tsuzuri Tray Host / プロセス生存' `
     -Actual ("open=$trayOpen title=[$trayTitle] visible=$trayVis alive=$procAlive pid=$($p3.Proc.Id) hiddenHostOK=$(-not $trayVis)")
 
-# --- T-10-10: トレイアイコンのシェル登録 ---
+# --- T-10-11: トレイアイコンのシェル登録 ---
 $iconInfo = if ($trayOpen) { [TraySettingsNative]::TrayIconInfo($hTray, [uint32]1) } else { 'no tray window' }
 $iconHrOk = ($iconInfo -match '^hr=0x00000000\|rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)$')
 $iconRectOk = $false; $iconRectText = ''
@@ -908,12 +955,12 @@ if ($iconHrOk) {
     $cw = [Math]::Min($scr.Width - $cx, ($ir - $il) + 60); $ch = [Math]::Min($scr.Height - $cy, ($ib - $it) + 60)
     if ($cw -gt 0 -and $ch -gt 0) { Save-Crop -Name 't10-tray-icon-area.png' -X $cx -Y $cy -W $cw -H $ch }
 }
-Add-Check -Id 'T-10-10' -Case 'トレイアイコンがシェルに登録されている（Shell_NotifyIconGetRect が S_OK・画面内の矩形）' `
+Add-Check -Id 'T-10-11' -Case 'トレイアイコンがシェルに登録されている（Shell_NotifyIconGetRect が S_OK・画面内の矩形）' `
     -Pass ($trayOpen -and $iconHrOk -and $iconRectOk) `
     -Expected 'Shell_NotifyIconGetRect = S_OK(0) で画面内の 1x1 以上の矩形' `
     -Actual ("info=[$iconInfo] hrOk=$iconHrOk rectOk=$iconRectOk")
 
-# --- T-10-11: トレイメニューの表示と項目 ---
+# --- T-10-12: トレイメニューの表示と項目 ---
 $menuWin1 = $null; $menuItems1 = @{}; $menuOk1 = $false; $menuClose1 = $false; $menuDiag = ''
 if ($trayOpen) {
     $menuWin1 = Open-TrayMenu -TrayHwnd $hTray -ProcId $p3.Proc.Id -TimeoutMs 6000
@@ -936,13 +983,13 @@ if ($trayOpen) {
         if ($null -ne (Get-TrayMenuWindow -ProcId $p3.Proc.Id)) { $menuClose1 = Close-TrayMenu -TrayHwnd $hTray -ProcId $p3.Proc.Id }
     }
 }
-Add-Check -Id 'T-10-11' -Case 'トレイの右クリックでメニューが表示され、項目（モード切替・設定を開く・終了・区切り）が正しく、閉じられる' `
+Add-Check -Id 'T-10-12' -Case 'トレイの右クリックでメニューが表示され、項目（モード切替・設定を開く・終了・区切り）が正しく、閉じられる' `
     -Pass ($trayOpen -and $menuOk1 -and $menuClose1) `
     -Expected 'id=1001「日本語入力を無効化（現在: あ）」/ 1002「設定を開く...」/ 1004「終了」/ separator、Escape（必要なら外側クリック）で消える' `
     -Actual ("menuFound=$(($null -ne $menuWin1)) itemsOk=$menuOk1 closed=$menuClose1") `
     -Detail $menuDiag
 
-# --- T-10-12: モード切替（あ↔DIRECT）がメニュー表示に反映 ---
+# --- T-10-13: モード切替（あ↔DIRECT）がメニュー表示に反映 ---
 $toggleOk = $false; $toggleActual = 'not-run'; $toggleDetail = ''; $closeA = $false; $closeB = $false
 if ($trayOpen -and $menuClose1) {
     [void][TraySettingsNative]::PostCommand($hTray, 1001)
@@ -969,13 +1016,13 @@ if ($trayOpen -and $menuClose1) {
     $toggleActual = "afterToggle1=[$labelA] afterToggle2=[$labelB] closedA=$closeA closedB=$closeB"
     $toggleDetail = ("menuA=" + (($itemsA.Values) -join ' / ') + " ;; menuB=" + (($itemsB.Values) -join ' / '))
 }
-Add-Check -Id 'T-10-12' -Case 'トレイ経由のモード切替（WM_COMMAND 1001）でメニュー表示が あ→DIRECT→あ と変わる' `
+Add-Check -Id 'T-10-13' -Case 'トレイ経由のモード切替（WM_COMMAND 1001）でメニュー表示が あ→DIRECT→あ と変わる' `
     -Pass $toggleOk `
     -Expected '1 回目切替後「日本語入力を有効化（現在: DIRECT）」、2 回目で「無効化（現在: あ）」に戻る' `
     -Actual $toggleActual `
     -Detail $toggleDetail
 
-# --- T-10-13: トレイから設定画面を開く ---
+# --- T-10-14: トレイから設定画面を開く ---
 $traySettingsOpen = $false; $traySettingsOk = $false; $traySettingsActual = 'not-run'; $afterOk = $false
 if ($trayOpen) {
     [void][TraySettingsNative]::PostCommand($hTray, 1002)
@@ -1009,17 +1056,17 @@ if ($trayOpen) {
         $traySettingsActual = 'settings window not opened from tray'
     }
 }
-Add-Check -Id 'T-10-13' -Case 'トレイの「設定を開く」で同プロセスの設定画面が開き、保存先が --config の tray-test.toml・学習 OFF を反映し、1.2 秒後も可視のまま' `
+Add-Check -Id 'T-10-14' -Case 'トレイの「設定を開く」で同プロセスの設定画面が開き、保存先が --config の tray-test.toml・学習 OFF を反映し、1.2 秒後も可視のまま' `
     -Pass ($trayOpen -and $traySettingsOk) `
     -Expected 'TsuzuriSettingsWindowClass が同 PID に出現、保存先表示が tray-test.toml、学習チェック OFF、UI 消失なし' `
     -Actual $traySettingsActual
 if (-not $traySettingsOk -and $traySettingsOpen) { $script:LifecycleOk = $false }
-Add-Check -Id 'T-10-14' -Case 'トレイから開いた設定画面をキャンセルで閉じても常駐プロセスとトレイは生存し、設定ファイルは不変' `
+Add-Check -Id 'T-10-15' -Case 'トレイから開いた設定画面をキャンセルで閉じても常駐プロセスとトレイは生存し、設定ファイルは不変' `
     -Pass ($trayOpen -and $traySettingsOpen -and $afterOk) `
     -Expected 'キャンセルで閉じる / プロセス生存 / トレイホスト生存 / tray-test.toml のハッシュ不変' `
     -Actual $(if ($traySettingsOpen) { $traySettingsActual } else { 'settings window not opened' })
 
-# --- T-10-15: トレイの終了コマンドで正常終了・残留なし ---
+# --- T-10-16: トレイの終了コマンドで正常終了・残留なし ---
 $exitOk = $false; $exitActual = 'not-run'
 if ($trayOpen -and (-not $p3.Proc.HasExited)) {
     [void][TraySettingsNative]::PostCommand($hTray, 1004)
@@ -1029,8 +1076,11 @@ if ($trayOpen -and (-not $p3.Proc.HasExited)) {
     $winGone = -not [TraySettingsNative]::IsWindow($hTray)
     $iconAfter = [TraySettingsNative]::TrayIconInfo($hTray, [uint32]1)
     $iconGone = ($iconAfter -notmatch '^hr=0x00000000')
-    $procGone = $true
-    try { $still = Get-Process -Id $p3.Proc.Id -ErrorAction Stop; $procGone = $false } catch { $procGone = $true }
+    $procGone = $false
+    for ($k = 0; $k -lt 30; $k++) {
+        try { $still = Get-Process -Id $p3.Proc.Id -ErrorAction Stop } catch { $procGone = $true; break }
+        Start-Sleep -Milliseconds 100
+    }
     $exitOk = ($exited3 -and ($exit3 -eq 0) -and $winGone -and $iconGone -and $procGone)
     $exitActual = "exited=$exited3 exitCode=$exit3 hostWindowGone=$winGone iconInfoAfter=[$iconAfter] procGone=$procGone"
     Save-Screenshot -Name 't10-after-exit.png'
@@ -1038,18 +1088,18 @@ if ($trayOpen -and (-not $p3.Proc.HasExited)) {
     if ($trayOpen) { Stop-TestProcess -Entry $p3 }
     $exitActual = 'resident process was not alive before exit test'
 }
-Add-Check -Id 'T-10-15' -Case 'トレイの「終了」でプロセスが exit 0 で終了し、ウィンドウ・トレイアイコン・プロセスが残らない' `
+Add-Check -Id 'T-10-16' -Case 'トレイの「終了」でプロセスが exit 0 で終了し、ウィンドウ・トレイアイコン・プロセスが残らない' `
     -Pass $exitOk `
     -Expected 'exit 0 / IsWindow=false / Shell_NotifyIconGetRect が失敗（解除）/ プロセス消失' `
     -Actual $exitActual
 
-# --- T-10-16: ライフサイクル総括（起動失敗・UI 消失なし） ---
+# --- T-10-17: ライフサイクル総括（起動失敗・UI 消失なし） ---
 $allExited = $true
 foreach ($entry in $script:Procs) {
     if (-not $entry.Proc.HasExited) { $allExited = $false }
 }
 $lifecycleOk = ($script:LifecycleOk -and $allExited -and $open1 -and $trayOpen -and $menuClose1)
-Add-Check -Id 'T-10-16' -Case '起動失敗・UI 消失・ハングなし（全ウィンドウ検出・メニュー閉鎖・全プロセス終了）' `
+Add-Check -Id 'T-10-17' -Case '起動失敗・UI 消失・ハングなし（全ウィンドウ検出・メニュー閉鎖・全プロセス終了）' `
     -Pass $lifecycleOk `
     -Expected '全待機が時間内成功、全テストプロセスが自発終了（exit 0）' `
     -Actual ("lifecycleOk=$($script:LifecycleOk) allExited=$allExited open1=$open1 trayOpen=$trayOpen menuClosed=$menuClose1")
