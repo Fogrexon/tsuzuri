@@ -59,12 +59,21 @@ enabled = false
 # binary_path = "C:\\tools\\llama.cpp\\llama-server.exe"
 
 # GGUF モデルファイルの保存先／読込先パス
-# model_path = "C:\\Users\\<user>\\AppData\\Local\\tsuzuri\\models\\model.gguf"
+# 推奨モデル例（full 微調整版、Q8_0 GGUF, 98,973,216 B）:
+#   model_path = "C:\\Users\\<user>\\AppData\\Local\\tsuzuri\\models\\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf"
+#   model_sha256 = "6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04"
+# フォールバックモデル例:
+#   model_path = "C:\\Users\\<user>\\AppData\\Local\\tsuzuri\\models\\jinen-v2-small-q8_0.gguf"
+# model_path = ""
 
 # model_path が未存在のときだけ自動ダウンロードする URL（失敗時は明示エラー・別モデルへ無断切替しない）
-# model_download_url = "https://example.invalid/path/to/model.gguf"
+# 注意: private GitHub Release の資産 URL は認証なしでダウンロードできないため、
+#       認証不要の配置先 URL を設定するか、事前にローカルへ配置して model_path を指定してください。
+# model_download_url = ""
 
 # モデルファイルの期待 SHA-256（小文字 hex。不一致時は .part を破棄して明示エラー）
+# zenz-v3.2-small-tsuzuri-typo (Q8_0) の例:
+# model_sha256 = "6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04"
 # model_sha256 = ""
 
 # サイドカーの待受ホスト・ポート（ポート 0 のままでは起動不可）

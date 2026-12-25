@@ -21,12 +21,18 @@ tsuzuri (Cargo workspace)
 ├── crates/tsuzuri-win    # Phase 1 最小縦串フロントエンド（#[cfg(windows)] 分離）
 │   ├── win32_hook.rs     # WH_KEYBOARD_LL + SendInput(KEYEVENTF_UNICODE) + 試験用注入受理
 │   ├── candidate_ui.rs   # Win32 非アクティブ常駐ポップアップ候補ウィンドウ（GDI）
+│   ├── tray_ui.rs        # Win32 タスクトレイ常駐アイコン（有効/無効・設定・サイドカー状態・終了）
+│   ├── settings_ui.rs    # Win32 設定画面（%APPDATA%\tsuzuri\tsuzuri.toml 編集・保存）
+│   ├── settings_model.rs # OS 非依存の設定フォーム検証・TOML 永続化・リモート警告判定
 │   ├── ui_layout.rs      # ポップアップ画面内クランプ・3候補/疑わしい/[学習]レイアウト計算
 │   ├── hook_policy.rs    # 自己送信署名 (dwExtraInfo)・注入判定・JSONL トレース
+│   ├── single_instance.rs# Win32 名前付き Mutex による二重起動防止
 │   └── simulator.rs      # 非 Windows でも縦串検証できる CLI シミュレータ (--sim)
 └── crates/tsuzuri-tsf    # Phase 2 TSF TIP COM in-proc DLL（cdylib + rlib）
     ├── guid.rs           # CLSID_TSUZURI_TIP / GUID_TSUZURI_PROFILE
     ├── bridge.rs         # TSF 向け OS 非依存ブリッジ (TsfTipCore / TsfEditCollector)
+    ├── popup_model.rs    # TSF 候補ポップアップの表示判定・レイアウト・画面クランプ
+    ├── popup_win.rs      # #[cfg(windows)] TSF 向け非アクティブ GDI 候補ポップアップウィンドウ
     └── com_tip.rs        # #[cfg(windows)] ITfTextInputProcessor / ITfKeyEventSink / ITfEditSession / COM exports
 ```
 
@@ -62,7 +68,8 @@ tsuzuri (Cargo workspace)
 Tsuzuri のコード内には **既定のエンドポイント URL・既定のモデル名を一切ハードコードしていません**。
 以下のいずれかで設定してください。
 
-1. `tsuzuri.example.toml` を `tsuzuri.toml` にコピーして編集（または `--config <path>` / `TSUZURI_CONFIG` でパス指定）
+1. Windows ではタスクトレイアイコンの右クリック → **「設定を開く...」** または `tsuzuri-win --settings` で GUI 設定画面から `%APPDATA%\tsuzuri\tsuzuri.toml` を編集・保存できます。
+   手動で書く場合は `tsuzuri.example.toml` を `%APPDATA%\tsuzuri\tsuzuri.toml`（またはカレントの `tsuzuri.toml`、`--config <path>` / `TSUZURI_CONFIG`）へコピーして編集します。
 2. 環境変数で指定（設定ファイルより優先）:
    - `TSUZURI_ENDPOINT`: OpenAI 互換 API のベース URL（例: ローカル `llama.cpp` サイドカーなら `http://127.0.0.1:8080`）
    - `TSUZURI_MODEL`: エンドポイント側で提供されているモデル名
@@ -76,26 +83,33 @@ Tsuzuri のコード内には **既定のエンドポイント URL・既定の�
 
 ### プロンプト形式別 `tsuzuri.toml` 設定例
 
-#### 例 A: `jinen_zenz` 形式（`jinen-v2-small` / `zenz-v3.2-small` + ローカル `llama.cpp` サイドカー管理）
+#### 例 A: `jinen_zenz` 形式（推奨: `zenz-v3.2-small-tsuzuri-typo` Q8_0 / フォールバック例: `jinen-v2-small` Q8_0）
 
-`jinen-v2-small`・`zenz-v3.2-small` はカタカナ読み入力（`\uEE02<左文脈>\uEE00<カタカナ読み>\uEE01`）を前提とするため、`prompt_format = "jinen_zenz"` を指定します（両モデルのライセンスは **CC-BY-SA-4.0**）。
+`zenz-v3.2-small-tsuzuri-typo`・`jinen-v2-small` はカタカナ読み入力（`\uEE02<左文脈>\uEE00<カタカナ読み>\uEE01`）を前提とするため、`prompt_format = "jinen_zenz"` を指定します（ライセンスはいずれも **CC-BY-SA-4.0**）。
+
+- 推奨既定モデル例: `zenz-v3.2-small-tsuzuri-typo`（Q8_0 GGUF、`98,973,216 B`、SHA-256: `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04`）
+- フォールバック候補例: `jinen-v2-small`（Q8_0 GGUF）
+
+> **自動ダウンロード URL の制約**: GitHub private Release の資産 URL は認証なしでダウンロードできないため、`model_download_url` はユーザー設定のままとしています。自動ダウンロードを使う場合は認証不要の配置先 URL を設定するか、事前に GGUF を手元へ配置して `model_path` を指定してください。
 
 ```toml
 [engine]
 endpoint = "http://127.0.0.1:18080"
-model = "jinen-v2-small-q8_0"   # llama-server 側で提供するモデルIDを指定
+model = "zenz-v3.2-small-tsuzuri-typo-Q8_0"   # llama-server 側で提供するモデルIDを指定
 prompt_format = "jinen_zenz"
 
 [sidecar]
 enabled = true
 binary_path = "C:\\tools\\llama.cpp\\llama-server.exe"
-model_path = "C:\\Users\\<user>\\AppData\\Local\\tsuzuri\\models\\jinen-v2-small-q8_0.gguf"
-model_download_url = "<配布元 GGUF URL を設定>"
-model_sha256 = "<期待する SHA-256 hex を設定>"
+model_path = "C:\\Users\\<user>\\AppData\\Local\\tsuzuri\\models\\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf"
+model_download_url = "<認証不要の GGUF URL を設定（任意）>"
+model_sha256 = "6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04"
 host = "127.0.0.1"
 port = 18080
 extra_args = ["--ctx-size", "512"]
 ```
+
+フォールバック候補として `jinen-v2-small`（Q8_0）を使う場合は、`model` / `model_path` / `model_sha256` を `jinen-v2-small` 側の値に差し替えて指定します。
 
 #### 例 B: `chat` 形式（OpenAI 互換 `/v1/chat/completions` + JSON Schema）
 
@@ -248,8 +262,8 @@ regsvr32 /u target\release\tsuzuri_tsf.dll
 ## 現状の制限・未実装事項
 
 - **低レベルフックの制限（SPEC §9 参照）**: `tsuzuri-win` は管理者権限アプリ（UIPI）・一部ゲーム/RDP/UAC 画面では動作せず、Chromium/Electron 等でキャレット座標が取れない場合はマウスカーソル付近へフォールバックします。
-- **TSF TIP の実機検証・表示属性/候補 UI 連携未実施**: `crates/tsuzuri-tsf` は COM DLL のビルド・リンクと OS 非依存ブリッジ単体テストまで完了。Windows 実機での `regsvr32` 登録・実アプリ打鍵試験、および `ITfDisplayAttributeProvider`（下線属性）・TSF 側候補ウィンドウ連携は未実装。
-- **常駐ポップアップ UI の Windows 実機目視検証未実施**: `candidate_ui.rs`（Win32 GDI 非アクティブポップアップ）はクロスビルド・レイアウト単体テストまで完了。Windows 実機での DPI スケーリング・マルチモニタ実測は未実施。
+- **TSF 側の未実装・未検証項目**: `crates/tsuzuri-tsf` には非アクティブ候補ポップアップ UI（`popup_win.rs`）を実装済み。`ITfDisplayAttributeProvider`（未確定下線属性）は未実装。VSCode での TSF 自動化テストはランナー未導入のため未実施。
+- **タスクトレイ常駐・設定画面の Windows 実機目視検証未実施**: `tray_ui.rs` / `settings_ui.rs` はクロスビルドおよび設定モデル単体テストまで完了。Windows 実機での操作目視確認は未実施（設定保存後の即時ホットリロードは未実装で再起動反映）。
 - **GBNF 文法ファイルの直接指定**: `chat` 形式は OpenAI 互換 `response_format` (`json_schema`)、`jinen_zenz` 形式は `/v1/completions` 特殊トークン方式を使用。`llama.cpp` 独自 `grammar` フィールドの併用オプションは未実装。
 - **キーボード配列対応**: `win32_hook.rs` / `tsuzuri-tsf` の VK→文字変換は基本英数・主要記号の最小実装（JIS 配列固有の記号配置や `ToUnicodeEx` による厳密な配列追従は未実装）。
 - **自動更新 未実装**: 上記「自動更新（未実装・将来課題）」を参照。
