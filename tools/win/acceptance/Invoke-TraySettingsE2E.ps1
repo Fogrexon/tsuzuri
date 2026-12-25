@@ -437,12 +437,22 @@ function Read-TomlFlat {
     $map = @{}
     if (-not (Test-Path -LiteralPath $Path)) { return $map }
     $section = ''
-    foreach ($line in (Get-Content -LiteralPath $Path -Encoding UTF8)) {
-        $t = $line.Trim()
+    $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8)
+    $i = 0
+    while ($i -lt $lines.Count) {
+        $t = ([string]$lines[$i]).Trim()
+        $i++
         if ($t -eq '' -or $t.StartsWith('#')) { continue }
         if ($t -match '^\[([^\]]+)\]$') { $section = $Matches[1].Trim(); continue }
-        if ($t -match '^([A-Za-z0-9_]+)\s*=\s*(.+)$') {
+        if ($t -match '^([A-Za-z0-9_]+)\s*=\s*(.*)$') {
             $key = $Matches[1]; $val = $Matches[2].Trim()
+            if ($val.StartsWith('[') -and -not $val.Contains(']')) {
+                while ($i -lt $lines.Count) {
+                    $val = $val + ' ' + ([string]$lines[$i]).Trim()
+                    $i++
+                    if ($val.Contains(']')) { break }
+                }
+            }
             $full = if ($section) { $section + '.' + $key } else { $key }
             $map[$full] = $val
         }
@@ -453,7 +463,10 @@ function Read-TomlFlat {
 function ConvertFrom-TomlString {
     param([string]$Raw)
     $v = $Raw.Trim()
-    if ($v.StartsWith('"') -and $v.EndsWith('"') -and $v.Length -ge 2) {
+    if ($v.Length -ge 2 -and $v.StartsWith("'") -and $v.EndsWith("'")) {
+        return $v.Substring(1, $v.Length - 2)
+    }
+    if ($v.Length -ge 2 -and $v.StartsWith('"') -and $v.EndsWith('"')) {
         $inner = $v.Substring(1, $v.Length - 2)
         $inner = $inner.Replace('\\', '\').Replace('\"', '"')
         return $inner
@@ -826,7 +839,7 @@ if ($tomlExists) {
         if ($r101 -ne $REMOTE_ENDPOINT) { $reloadMismatch += "101=[$r101]" }
         if ($r102 -ne $DUMMY_MODEL) { $reloadMismatch += "102=[$r102]" }
         if ($null -eq $r103 -or [int]$r103.ComboIndex -ne 1) { $reloadMismatch += "103=[$(if ($r103) { $r103.ComboIndex } else { 'missing' })]" }
-        if ($r104 -ne $DUMMY_API_KEY) { $reloadMismatch += "104=[$(if ($r104 -eq $DUMMY_API_KEY) { 'match' } else { 'mismatch' })]" }
+        if ($r104 -ne $DUMMY_API_KEY) { $reloadMismatch += "104=[mismatch len=$($r104.Length) val=$r104]" }
         if ($null -eq $r105 -or [int]$r105.Check -ne 1) { $reloadMismatch += "105=[$(if ($r105) { $r105.Check } else { 'missing' })]" }
         if ($r106 -ne 'C:\dummy\llama-server.exe') { $reloadMismatch += "106=[$r106]" }
         if ($r107 -ne 'C:\dummy\model.gguf') { $reloadMismatch += "107=[$r107]" }
