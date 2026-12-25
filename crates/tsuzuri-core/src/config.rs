@@ -11,7 +11,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::{info, warn};
 
@@ -35,10 +35,58 @@ pub enum ConfigError {
         #[source]
         source: toml::de::Error,
     },
+    #[error("failed to serialize TOML config: {0}")]
+    Serialize(String),
+}
+
+/// Returns the default user-directory path for `tsuzuri.toml`
+/// (matching [`default_learning_dict_path`]):
+/// - Windows: `%APPDATA%\tsuzuri\tsuzuri.toml`
+/// - Unix/Linux: `$XDG_CONFIG_HOME/tsuzuri/tsuzuri.toml` (fallback `$HOME/.config/tsuzuri/tsuzuri.toml`)
+pub fn default_config_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = env::var("APPDATA") {
+            if !appdata.trim().is_empty() {
+                return Some(PathBuf::from(appdata).join("tsuzuri").join("tsuzuri.toml"));
+            }
+        }
+        if let Ok(local) = env::var("LOCALAPPDATA") {
+            if !local.trim().is_empty() {
+                return Some(PathBuf::from(local).join("tsuzuri").join("tsuzuri.toml"));
+            }
+        }
+        if let Ok(profile) = env::var("USERPROFILE") {
+            if !profile.trim().is_empty() {
+                return Some(PathBuf::from(profile).join(".tsuzuri").join("tsuzuri.toml"));
+            }
+        }
+        None
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                return Some(PathBuf::from(xdg).join("tsuzuri").join("tsuzuri.toml"));
+            }
+        }
+        if let Ok(home) = env::var("HOME") {
+            if !home.trim().is_empty() {
+                return Some(
+                    PathBuf::from(home)
+                        .join(".config")
+                        .join("tsuzuri")
+                        .join("tsuzuri.toml"),
+                );
+            }
+        }
+        None
+    }
 }
 
 /// How `Enter` behaves while in the `Composing` (hiragana) phase.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EnterBehavior {
     /// Convert the composed hiragana via the active `ConversionEngine` and commit candidate 0.
@@ -49,7 +97,7 @@ pub enum EnterBehavior {
 }
 
 /// Top-level Tsuzuri configuration.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TsuzuriConfig {
     pub engine: EngineConfig,
@@ -60,7 +108,7 @@ pub struct TsuzuriConfig {
 }
 
 /// Test-only Windows hook configuration (all disabled by default).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TestHookConfig {
     /// Accept external `LLKHF_INJECTED` keystrokes (self-emitted `SendInput` is still excluded).
@@ -72,7 +120,7 @@ pub struct TestHookConfig {
 }
 
 /// Learning dictionary configuration (SPEC.md §3.5).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LearningConfig {
     /// Enable recording and prioritizing committed `(romaji -> Japanese)` pairs.
@@ -91,7 +139,7 @@ impl Default for LearningConfig {
 }
 
 /// Conversion engine configuration. Endpoint and model intentionally default to `None`.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
     pub endpoint: Option<String>,
@@ -132,7 +180,7 @@ impl fmt::Debug for EngineConfig {
 }
 
 /// Input/state-machine behavior configuration.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InputConfig {
     pub enter_behavior: EnterBehavior,
@@ -177,7 +225,7 @@ impl TsuzuriConfig {
             if local.exists() {
                 Some(local)
             } else {
-                None
+                default_config_path().filter(|p| p.exists())
             }
         };
 
@@ -205,6 +253,37 @@ impl TsuzuriConfig {
         cfg.engine.model = non_empty(cfg.engine.model);
         cfg.engine.api_key = non_empty(cfg.engine.api_key);
         Ok(cfg)
+    }
+
+    /// Serializes this configuration into a human-readable TOML string.
+    pub fn to_toml_string(&self) -> Result<String, ConfigError> {
+        toml::to_string_pretty(self).map_err(|e| ConfigError::Serialize(e.to_string()))
+    }
+
+    /// Atomically saves this configuration to `path` (creating parent directories as needed).
+    pub fn save_to_path(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
+        }
+        let body = self.to_toml_string()?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, body).map_err(|source| ConfigError::Io {
+            path: tmp.clone(),
+            source,
+        })?;
+        fs::rename(&tmp, path).map_err(|source| {
+            let _ = fs::remove_file(&tmp);
+            ConfigError::Io {
+                path: path.to_path_buf(),
+                source,
+            }
+        })?;
+        Ok(())
     }
 
     fn apply_env_overrides(&mut self) {

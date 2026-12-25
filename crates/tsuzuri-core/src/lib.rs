@@ -16,8 +16,8 @@ pub mod sidecar;
 pub mod state;
 
 pub use config::{
-    build_engine, build_learning_dictionary, is_remote_endpoint, ConfigError, EngineConfig,
-    EnterBehavior, InputConfig, LearningConfig, TestHookConfig, TsuzuriConfig,
+    build_engine, build_learning_dictionary, default_config_path, is_remote_endpoint, ConfigError,
+    EngineConfig, EnterBehavior, InputConfig, LearningConfig, TestHookConfig, TsuzuriConfig,
 };
 pub use sidecar::{
     compute_file_sha256, ensure_model_ready, SidecarConfig, SidecarError, SidecarManager,

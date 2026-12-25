@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tracing::{error, info, warn};
@@ -30,7 +30,7 @@ use tracing::{error, info, warn};
 /// Sidecar configuration (`[sidecar]` in `tsuzuri.toml`).
 ///
 /// All paths, URLs, and hashes default to `None` (never hardcoded in code).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SidecarConfig {
     /// Enable managed llama.cpp sidecar startup and health watchdog (default: `false`).
