@@ -1,14 +1,14 @@
 # Tsuzuri（つづり）Windows 実機テスト計画
 
-最終更新: 2026-12-24 / 担当: 入力試験
+最終更新: 2026-12-25 / 担当: 入力試験
 
 仕様の正本は `docs/SPEC.md`。本書は SPEC 第5章の合格条件を**Windows 実機で確かめるための手順と合否基準**を定める。
 文言が衝突した場合は SPEC を優先し、本書を直す。
 
-> **実施状況（2026-12-24 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
+> **実施状況（2026-12-25 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
 > T-01〜T-08（低レベルフック）と T-09（TSF TIP）を実施した。T-01〜T-08 は受入テスト 67 項目中 PASS 66 / FAIL 0 / SKIP 1
 > （VSCode がランナーに無い）、T-07 は 91 本すべて PASS で欠け 0。
-> **T-09 は 13 項目中 PASS 11 / FAIL 1（候補ポップアップが未実装）/ SKIP 1（VSCode）**、詳細は 4.1.5。
+> **T-09 は候補ポップアップ UI 追加後の再実行で 13 項目中 PASS 12 / FAIL 0 / SKIP 1（VSCode）**、詳細は 4.1.4。
 
 ---
 
@@ -267,6 +267,8 @@ powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 
 - 学習辞書は `%APPDATA%\tsuzuri\learning.json` の既定パスを使う。テスト開始時に消しておく。
 - 候補ポップアップの判定は「新たな可視ウィンドウ」または「UIA のリスト/リスト項目に候補文字が入る」の
   観測。観測できなければ FAIL とする（テストが通らない機能を PASS にしない）。
+  実測ではクラス名 `TsuzuriTsfCandidatePopup`・タイトル `Tsuzuri: 1:日本語 2:にほんご 3:ニホンゴ` の
+  非アクティブ化ウィンドウが Space 後に新規出現し、UIA にも Pane として同じ文字列が観測された（4.1.4）。
 
 ---
 
@@ -354,7 +356,44 @@ T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。
    - T-03 候補表示の正規表現が非選択候補の `]` を要求していた → リテラル判定に修正（`e05c7f6`）。
    - T-04「Esc 2 回後の Enter は何も出さない」が、空になった後の Enter 素通し（改行）を誤判定 → 破棄直後の空欄と変換後非混入を判定（`e05c7f6`）。
 
-#### 4.1.4 T-09 TSF TIP E2E の結果 — 2026-12-24
+#### 4.1.4 T-09 TSF TIP E2E の結果 — 2026-12-24（初回）/ 2026-12-25（候補ポップアップ追加後）
+
+##### 2026-12-25（候補ポップアップ `ad74dc4` 追加後）— PASS 12 / FAIL 0 / SKIP 1
+
+- 実行: `windows-acceptance` workflow の `tsf` ジョブ（`run_acceptance=false` で TSF のみ実行）
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51822899342
+- 実行 commit: `89c367d`（TSF 候補ポップアップは `ad74dc4`。その後に tray/settings と docs のコミットを含む）
+- 環境: Windows Server 2025 Datacenter Build 26100（`windows-latest`）、session 2、runneradmin（admin）、PowerShell 5.1.26100
+- 生ログ: 上記 run の artifact `windows-tsf-results`（`report.md` / `results.json` / `diagnostics.txt` /
+  `tsf-candidates-state.png` / `tsuzuri-learning.json`）
+- 結果: **13 項目中 PASS 12 / FAIL 0 / SKIP 1（TSF-11 VSCode がランナーに無い）**
+
+| ID | 合否 | 実測 |
+|---|---|---|
+| TSF-01 | PASS | `regsvr32 /s` exit 0。`InprocServer32` が `tsuzuri_tsf.dll`、CTF TIP LanguageProfile `0x00000411` 存在 |
+| TSF-02 | PASS | ja-JP の `InputMethodTips` に `0411:{CLSID}{ProfileGUID}` を設定し `Get-WinUserLanguageList` に反映 |
+| TSF-03 | PASS | メモ帳プロセスに `tsuzuri_tsf.dll` がロード |
+| TSF-04 | PASS | メモ帳 `nihongo` + Enter → **日本語**（`WM_GETTEXT` とクリップボード一致） |
+| TSF-05 | PASS | `nihongo` + Esc + Enter → **nihongo**（取消で生ローマ字確定） |
+| TSF-06 | PASS | `nihongo` + Esc×2 + Enter → 空（変換後も生ローマ字も残らない） |
+| TSF-07 | PASS | Space → Down → Enter → **にほんご**（候補 2 番目を確定） |
+| **TSF-08** | **PASS** | **候補ポップアップを観測**: Space 前後で新規可視ウィンドウ 1 個 `TsuzuriTsfCandidatePopup`（タイトル `Tsuzuri: 1:日本語 2:にほんご 3:ニホンゴ`）、UIA にも Pane として同文字列が出現。スクリーンショット `tsf-candidates-state.png` でメモ帳のキャレット付近に 3 候補（`1. 日本語 [学習]` / `2. にほんご [dummy]` / `3. ニホンゴ [dummy]`、`Space/Tab/↑↓: 候補 Enter:確定 Esc:生ローマ字` の案内）が実際に描画されていることを確認 |
+| TSF-09 | PASS | `%APPDATA%\tsuzuri\learning.json` に `nihongo → 日本語` を記録 |
+| TSF-10 | PASS | Edge: `tenki` + Enter → **天気** |
+| TSF-11 | SKIP | VSCode がランナーに無い |
+| TSF-12 | PASS | 学習後の `nihongo` + Enter → **にほんご**（学習辞書が優先） |
+| TSF-13 | PASS | `msedge` プロセスに `tsuzuri_tsf.dll` ロード |
+
+補足:
+- TSF-08 の PASS 条件は既存のまま「Space 前後で新規可視ウィンドウが出る、または UIA のリスト/リスト項目に
+  候補文字が入る」で、実測は両方を満たした（ウィンドウ 1・UIA 1）。前回 FAIL だったのは候補 UI が未実装だったため。
+- ポップアップの表示・非表示のライフサイクル詳細（確定・Esc×2・非アクティブ化で消えること、キャレット追従）は
+  実装メモ（`crates/tsuzuri-tsf/src/popup_win.rs`）で確認したもので、E2E で個別にアサートしているのは
+  「Space 時に出る」「Down→Enter で 2 番目が確定する」「Esc で取り消せる」まで。非アクティブ化での消失と
+  キャレット追従の目視確認は未実施。
+- 未実施は TSF-11（VSCode なし）のみ。言語バー UI の手動操作・リモートモデル（`local-llm`）での TSF 入力は未実施。
+
+##### 2026-12-24（候補 UI 未実装時）
 
 - 実行: `windows-acceptance` workflow の `tsf` ジョブ（`run_acceptance=false` で TSF のみ実行）
 - Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51534116852
@@ -386,7 +425,8 @@ T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。
   学習の影響を受けない `tenki` に変更した。
 - 候補 UI 以外（登録・言語プロファイル・キー受理・構成・確定・Esc・候補切替・学習・Edge）は実測 PASS。
   **低レベルフックへ戻す必要はなく、不足は TSF の候補 UI（候補一覧の可視化）だけ**と判断する。
-- 候補 UI は入力実装へ `delegate_work`（再現: run 51534116852 の TSF-08）で依頼済み。修正後に再実行して判定する。
+- 候補 UI は入力実装へ `delegate_work`（再現: run 51534116852 の TSF-08）で依頼し、`ad74dc4` で実装された。
+  再実行（run 51822899342）で TSF-08 は PASS になった（上記 2026-12-25）。
 
 #### 4.1.5 未実施・残る制約
 
@@ -395,8 +435,9 @@ T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。
 - **T-07 バースト（間隔 0）**: 合否対象外の補助条件。今回未実施。
 - 管理者権限の対象ウィンドウ、Windows IME オン状態、画面ロック中: 未実施（2.9 の対象外）。
 - 実行環境は Windows Server 系ランナー（`windows-latest`）の 1024x768 デスクトップ。Windows 11 デスクトップそのもの・Win11 版 Notepad では未確認。
-- TSF: VSCode はランナーに無く未実施。候補ポップアップは TSF に未実装のため TSF-08 は FAIL（修正依頼中）。
-  言語バー UI の手動操作・既定以外の言語構成・リモートモデル（`local-llm`）での TSF 入力は未実施。
+- TSF: VSCode はランナーに無く未実施（TSF-11 SKIP）。候補ポップアップは `ad74dc4` で実装後、TSF-08 PASS を
+  実測確認済み（4.1.4）。言語バー UI の手動操作・既定以外の言語構成・リモートモデル（`local-llm`）での TSF 入力・
+  ポップアップの非アクティブ化/キャレット追従の目視は未実施。
 
 ### 4.2 Linux 上の自己試験（2026-12-24）
 

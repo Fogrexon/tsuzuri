@@ -103,4 +103,4 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TsfE2E.ps1 `
 - 学習辞書は共有される。`nihongo` を一度 `にほんご` で確定すると以後 `nihongo`+Enter は `にほんご` が優先される
   （TSF-12）。Edge のテストは学習の影響を受けない語（`tenki`）を使う。
 - 候補ポップアップは可視ウィンドウ（EnumWindows）またはアプリの UIA サブツリーで観測できなければ FAIL。
-- 最新の結果は `docs/TESTS.md` 4.1.4（2026-12-24、run 51534116852、commit 018e7b7）。
+- 最新の結果は `docs/TESTS.md` 4.1.4（2026-12-25、run 51822899342、commit 89c367d、候補ポップアップ実装 `ad74dc4` 後: PASS 12 / FAIL 0 / SKIP 1）。
