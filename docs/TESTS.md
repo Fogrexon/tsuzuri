@@ -9,6 +9,7 @@
 > T-01〜T-08（低レベルフック）と T-09（TSF TIP）を実施した。T-01〜T-08 は受入テスト 67 項目中 PASS 66 / FAIL 0 / SKIP 1
 > （VSCode がランナーに無い）、T-07 は 91 本すべて PASS で欠け 0。
 > **T-09 は候補ポップアップ UI 追加後の再実行で 13 項目中 PASS 12 / FAIL 0 / SKIP 1（VSCode）**、詳細は 4.1.4。
+> **T-10（タスクトレイ常駐・設定画面）は 17 項目中 PASS 17 / FAIL 0 / SKIP 0**（2026-12-25、run 51826852265、commit 5e0016d）、詳細は 4.1.5。
 
 ---
 
@@ -42,8 +43,10 @@ session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput
 | T-07 | **高速入力のキー取りこぼし**（SPEC 5.3） | エディタ＋3 アプリ | 可 | 200 文字 × 10 反復で欠け 0・余剰 0・順序入れ替わり 0 |
 | T-08 | 英数切替 | 3 アプリ | 可 | 切替後 1 打鍵目から正しいモード。和英混在で欠け・混入なし |
 | T-09 | **TSF TIP 実機 E2E**（`tsuzuri_tsf.dll`） | メモ帳/VSCode/Edge | 可 | 登録・言語プロファイル設定後に TIP がアプリへロードされ、確定・Esc 取消・候補選択・候補表示・学習辞書が実機で成立する |
+| T-10 | **タスクトレイ常駐・設定画面** | デスクトップ常駐 | 可 | `--settings` の画面表示・設定の保存/再読込/キャンセル、既定値なし・リモート送信注意の表示、トレイ登録・メニュー・モード切替・設定起動・終了が実機で成立する |
 
 T-01〜T-06, T-08, T-09 は SPEC 5.1 / 3.3 の受け入れ確認。T-07 が本計画の追加項目（SPEC 5.3）。
+T-10 は後から追加されたタスクトレイ常駐・設定画面機能の実機確認（計画の追加項目）。
 
 ---
 
@@ -270,6 +273,42 @@ powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 
   実測ではクラス名 `TsuzuriTsfCandidatePopup`・タイトル `Tsuzuri: 1:日本語 2:にほんご 3:ニホンゴ` の
   非アクティブ化ウィンドウが Space 後に新規出現し、UIA にも Pane として同じ文字列が観測された（4.1.4）。
 
+
+### 2.11 T-10 タスクトレイ常駐・設定画面の実機 E2E 手順
+
+`tsuzuri-win.exe --settings`（設定画面）と常駐モード（トレイ）を、実際のウィンドウ・コントロール・
+シェル登録・設定ファイルで検証する。PowerShell 5.1 + 対話デスクトップで `Invoke-TraySettingsE2E.ps1` を実行する。
+
+1. 既存の `tsuzuri-win` が無いことを確認し、`%APPDATA%\tsuzuri\tsuzuri.toml` をバックアップして消す
+   （スクリプトが終了時に復元する）。
+2. `--settings` で起動し、`TsuzuriSettingsWindowClass` / タイトル `Tsuzuri 設定` の可視ウィンドウと
+   全コントロール（Edit 101〜111、Combo 103/113、Check 105/112、Button 201/202、ラベル一式）を確認。
+3. 未設定時の初期値が空（リモート URL・モデル・API キー・サイドカーパス等）で、既定値が埋め込まれていないこと、
+   sidecar OFF / learning ON / combo 0 であること、リモート送信注意と推奨例のラベルが見えることを確認。
+4. 値を変更（リモート URL・モデル・jinen_zenz・ダミー API キー・sidecar 有効/各パス/ポート/追加引数・
+   commit_hiragana・learning OFF）して保存 → 確認ダイアログの保存先・注意・再起動案内を確認 →
+   `%APPDATA%\tsuzuri\tsuzuri.toml` の内容（全項目と未変更項目の保持）を検査。
+5. `--settings` を再実行し、非秘密項目が表示され API キー欄が ES_PASSWORD でマスクされていること、
+   無編集のまま保存し直しても API キー等が保持されること（ラウンドトリップ）を確認。別の起動でキャンセルし、
+   exit 0・設定ファイルのハッシュ不変を確認。
+6. 常駐起動（`--config tray-test.toml`）で非表示の `TsuzuriTrayHostClass` ウィンドウとプロセス生存、
+   トレイアイコンがシェルに登録されていること（`Shell_NotifyIconGetRect` が `S_OK` で画面内の矩形）を確認。
+7. トレイの右クリック通知（`WM_APP+101` に `WM_RBUTTONUP`）を送ってメニューを開き、項目
+   （`id=1001` 現在のモードに応じた文言、`1002` 設定を開く、区切り、`1004` 終了）を確認して Escape で閉じる。
+8. `WM_COMMAND 1001` を送って あ→DIRECT→あ とメニュー表示が変わることを確認。`1002` で同プロセスの設定画面が開き、
+   保存先表示が `--config` の `tray-test.toml`・学習 OFF を反映し、1.2 秒後も可視のままであること、
+   キャンセル後も常駐プロセスとトレイが生存し設定ファイルが不変であることを確認。
+9. `1004` で終了し、exit 0・ウィンドウ消滅・`Shell_NotifyIconGetRect` の失敗（解除）・プロセス消失を確認。
+
+注意:
+- トレイの右クリック通知・メニューコマンドは、実マウスではなくトレイホストウィンドウへのメッセージ
+  （Shell が通知領域クリックで送るものと同じコールバックメッセージ）と `WM_COMMAND` で駆動する。
+  `Shell_NotifyIconGetRect` はシェルへの実登録を直接確認するもの。設定画面の値変更はコントロールへの
+  `WM_SETTEXT` / `BM_SETCHECK` / `CB_SETCURSEL` で行い、保存・キャンセルは `WM_COMMAND` で起動する。
+- API キーはダミー値のみ使用し、実キーは使わない。外部 URL は届かない `.invalid` ドメインで、外部通信は行わない。
+- パスワード付き Edit（ES_PASSWORD）の内容は他プロセスから `WM_GETTEXT` で読めない（空が返る）ため、
+  再読込後の API キーは「マスク表示（ES_PASSWORD スタイル）」と「無編集で保存し直しても値が保持されること」で確認する。
+
 ---
 
 ## 3. 自動化
@@ -285,10 +324,12 @@ powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 
 | `tools/win/acceptance/Invoke-T07KeyDrop.ps1` | T-07 のオーケストレータ（IME 起動・停止、`--sim` で期待値生成、direct/hiragana/off-check、スタブ起動） |
 | `tools/win/acceptance/stub_openai_server.py` | T-07 の LLM 変換待ち条件用 OpenAI 互換スタブ（遅延 ms 指定、読みをそのまま返す） |
 | `tools/win/acceptance/Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E（regsvr32、言語プロファイル、メモ帳/Edge 打鍵、候補 UI 観測、学習辞書、後片付け） |
+| `tools/win/acceptance/Invoke-TraySettingsE2E.ps1` | T-10 トレイ常駐・設定画面 E2E（`--settings` の画面・保存/再読込/キャンセル、トレイ登録・メニュー・モード切替・設定起動・終了） |
 | `tools/win/acceptance/README.md` | 受入テストの実行手順 |
 
 CI ワークフロー `.github/workflows/windows-acceptance.yml`（`workflow_dispatch`）で上記をすべて実行する
-（2026-12-24 実行・全 step 成功）。`keydrop.yml` は初期のハーネス自己試験用雛形（未使用）。
+（`windows`・`tsf`・`tray-settings` の 3 ジョブ。`run_acceptance` / `run_tray` 入力で `windows` / `tray-settings` を個別に飛ばせる）。
+`keydrop.yml` は初期のハーネス自己試験用雛形（未使用）。
 T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。空白は Hiragana モードでフックに飲み込まれ、
 期待文字列と対応が取れないため（空白を含めるなら `-IncludeSpace`）。Direct モードでは確定 Enter が
 複数行エディタに改行を残すので、ハーネスは末尾の CR/LF を差分から除く（`-TrimTrailingNewline` は自動）。
@@ -297,7 +338,9 @@ T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。
 
 ## 4. 実施記録
 
-### 4.1 Windows 実機（windows-latest）での結果 — 2026-12-24
+### 4.1 Windows 実機（windows-latest）での結果 — 2026-12-24〜2026-12-25
+
+T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレイ・設定画面）は 4.1.5 に記載する。
 
 - 実行: GitHub Actions `windows-latest`、workflow `windows-acceptance`（workflow_dispatch）
 - 実行 commit: `d7ded2cb4daa8a73573a137fc988a7fd4f4babec`
@@ -428,7 +471,47 @@ T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。
 - 候補 UI は入力実装へ `delegate_work`（再現: run 51534116852 の TSF-08）で依頼し、`ad74dc4` で実装された。
   再実行（run 51822899342）で TSF-08 は PASS になった（上記 2026-12-25）。
 
-#### 4.1.5 未実施・残る制約
+#### 4.1.5 T-10 タスクトレイ常駐・設定画面 E2E の結果 — 2026-12-25
+
+- 実行: `windows-acceptance` workflow の `tray-settings` ジョブ（`run_acceptance=false -f run_tray=true`。TSF も同時実行）
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51826852265
+- 実行 commit: `5e0016d`（実装は `df7466c` のトレイ常駐＋Win32 設定画面）
+- 環境: Windows Server 2025 Datacenter Build 26100（`windows-latest`）、session 2、runneradmin（admin）、PowerShell 5.1.26100、1024x768
+- 生ログ: 上記 run の artifact `windows-tray-settings-results`（`report.md` / `results.json` / `diagnostics.txt` /
+  `t10-*.png` / `*.stdout.log` / `*.stderr.log`）
+- 結果: **17 項目中 PASS 17 / FAIL 0 / SKIP 0**
+
+| ID | 合否 | 実測 |
+|---|---|---|
+| T-10-01 | PASS | `--settings` で可視ウィンドウ `TsuzuriSettingsWindowClass`（タイトル `Tsuzuri 設定`、640x610）が開く |
+| T-10-02 | PASS | コントロール一式: Edit 101/102/104/106〜111、Combo 103/113、Check 105/112、ボタン 201「保存」/202「キャンセル」、ラベル 12 種、保存先表示 `%APPDATA%\tsuzuri\tsuzuri.toml` |
+| T-10-03 | PASS | 未設定時は全 Edit が空、sidecar 105=0、learning 112=1、combo 103=0/113=0（既定値の埋め込みなし） |
+| T-10-04 | PASS | リモート送信注意ラベル（外部サーバーへ送信・オフライン FixedDummy）と推奨例ラベル（zenz-v3.2-small-tsuzuri-typo 等）が可視・ウィンドウ内 |
+| T-10-05 | PASS | リモート URL・ダミー API キー等を設定し保存 → MessageBox「Tsuzuri 設定」に保存先・外部送信注意・再起動案内。OK で確認 |
+| T-10-06 | PASS | 保存→OK 後に設定プロセスが exit 0 で終了 |
+| T-10-07 | PASS | `%APPDATA%\tsuzuri\tsuzuri.toml` に全項目（endpoint/model/prompt_format=jinen_zenz/api_key/sidecar 有効・パス3種・URL・SHA-256・port=18080・extra_args/commit_hiragana/learning=false）が反映、timeout_ms=5000・max_candidates=5 は保持 |
+| T-10-08 | PASS | `--settings` 再実行で非秘密項目が復元表示、API キー欄は ES_PASSWORD（マスク、`EM_GETPASSWORDCHAR=0x2A`）、無編集で再保存しても API キー・endpoint・extra_args が保持（ラウンドトリップ） |
+| T-10-09 | PASS | 設定画面をキャンセルで閉じると exit 0、設定ファイルのハッシュ不変 |
+| T-10-10 | PASS | 常駐起動で非表示の `TsuzuriTrayHostClass` ウィンドウ（タイトル `Tsuzuri Tray Host`）生成、プロセス生存 |
+| T-10-11 | PASS | `Shell_NotifyIconGetRect(hWnd, uID=1)` が `hr=0`（S_OK）、矩形 790,720,822,768 が画面内 |
+| T-10-12 | PASS | トレイの右クリック通知でメニュー（`#32768`）が表示。項目 id=1001「日本語入力を無効化（現在: あ）」、id=1002「設定を開く...」、区切り id=0、id=1004「終了」を確認、Escape で閉じる |
+| T-10-13 | PASS | `WM_COMMAND 1001` で あ→DIRECT→あ とメニュー表示が変化 |
+| T-10-14 | PASS | `WM_COMMAND 1002` で同 PID に `TsuzuriSettingsWindowClass` が出現。保存先表示が `--config` の `tray-test.toml`、学習チェック OFF、1.2 秒後も可視、プロセス生存 |
+| T-10-15 | PASS | トレイから開いた設定画面をキャンセルで閉じても常駐プロセス・トレイホスト生存、`tray-test.toml` は不変 |
+| T-10-16 | PASS | `WM_COMMAND 1004` で exit 0、トレイホスト消滅、`Shell_NotifyIconGetRect` は `hr=0x80004005`（解除）、プロセス消失 |
+| T-10-17 | PASS | 起動失敗・UI 消失・ハングなし（全ウィンドウ検出・メニュー閉鎖・全プロセス自発終了） |
+
+補足:
+- 設定画面の見た目は `t10-settings-default.png` / `t10-settings-filled.png` / `t10-settings-reloaded.png` /
+  `t10-tray-settings.png` で目視確認。注意書き・推奨例は複数行で欠けなく表示され、リモート設定保存時は
+  MessageBox に注意と再起動案内が出た（`t10-saved-messagebox.png`）。
+- メニュー表示は `t10-tray-menu.png`、トレイ登録の矩形とデスクトップは `t10-tray-desktop.png` /
+  `t10-tray-icon-area.png`。プロセスの stderr は全プロセスで空、stdout にエラーなし。
+- 初回〜2 回目の実行（run 51824745640 / 51825482540）は製品ではなくテスト側の競合・TOML パーサ・
+  パスワード欄の読み戻し方法で FAIL していた。テストを修正して 3 回目で全 PASS（製品コードの変更はなし）。
+- テスト実行 commit は `5e0016d`。結果記録とドキュメント更新は別コミット（下記）。
+
+#### 4.1.6 未実施・残る制約
 
 - **VSCode**: ランナーに `code` が無く未実施（テスト用エディタ・メモ帳・Edge で確認）。
 - **実モデル（llama.cpp サイドカー）での T-07**: 未実施（OpenAI 互換スタブで代用）。
@@ -438,6 +521,11 @@ T-07 のコーパスは**空白なしの英小文字 200 文字**（既定）。
 - TSF: VSCode はランナーに無く未実施（TSF-11 SKIP）。候補ポップアップは `ad74dc4` で実装後、TSF-08 PASS を
   実測確認済み（4.1.4）。言語バー UI の手動操作・既定以外の言語構成・リモートモデル（`local-llm`）での TSF 入力・
   ポップアップの非アクティブ化/キャレット追従の目視は未実施。
+- T-10: 設定値はダミー値と `.invalid` のリモート URL で、実際の LLM エンドポイントへの送信・サイドカー起動は
+  行っていない。設定保存・再起動後に新設定が入力動作へ反映されること（エンジン切替・サイドカー起動）は未検証
+  （画面表示と再保存での保持まで）。トレイメニューは実マウスではなくコールバックメッセージ／`WM_COMMAND` で
+  駆動し、トレイアイコンの実クリック・通知領域オーバーフロー操作は未実施。高 DPI・小さい画面でのレイアウト、
+  Windows 11 実デスクトップでの見た目も未確認。
 
 ### 4.2 Linux 上の自己試験（2026-12-24）
 

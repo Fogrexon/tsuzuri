@@ -1,7 +1,7 @@
 # Tsuzuri 受入テスト（tools/win/acceptance）
 
-`docs/TESTS.md` の T-01〜T-08 を Windows 実機で自動実行するスクリプト群。
-CI では `.github/workflows/windows-acceptance.yml`（workflow_dispatch）が全部を回す。
+`docs/TESTS.md` の T-01〜T-10 を Windows 実機で自動実行するスクリプト群。
+CI では `.github/workflows/windows-acceptance.yml`（workflow_dispatch）が `windows`・`tsf`・`tray-settings` の 3 ジョブで回す。
 
 | ファイル | 担当 |
 |---|---|
@@ -9,6 +9,7 @@ CI では `.github/workflows/windows-acceptance.yml`（workflow_dispatch）が�
 | `Invoke-T07KeyDrop.ps1` | T-07 のオーケストレータ。IME の起動・停止、`--sim` での期待値生成、ハーネス起動、`direct` / `hiragana` / `off-check` の実行、スタブ LLM の起動・停止 |
 | `stub_openai_server.py` | T-07 の「変換待ちを挟む」条件用の OpenAI 互換スタブ（stdlib のみ）。遅延 ms を指定でき、プロンプトの「読み: カタカナ」をひらがなに戻して candidates として返す |
 | `Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E。`tsuzuri_tsf.dll` を登録→ja-JP の入力プロファイルに設定→メモ帳/Edge で打鍵し、確定・Esc・候補切替・候補ポップアップ・学習辞書を実測する（PowerShell 5.1 + 対話デスクトップ） |
+| `Invoke-TraySettingsE2E.ps1` | T-10 トレイ常駐・設定画面 E2E。`--settings` のウィンドウ・コントロール・未設定時初期値・注意書き・保存→TOML 反映→再読込→キャンセル、常駐起動のトレイ登録（`Shell_NotifyIconGetRect`）・メニュー・モード切替・トレイからの設定画面起動・終了を実測する（PowerShell 5.1 + 対話デスクトップ） |
 
 ## 実行（ローカル Windows）
 
@@ -67,7 +68,7 @@ pwsh -NoProfile -STA -File .\tools\win\acceptance\Invoke-T07KeyDrop.ps1 `
   連鎖的に FAIL になる（判定を読み解くときは最初の FAIL と `tsuzuri-stderr.log` の panic を見る）。
 - テスト用エディタは複数行 TextBox（`AcceptsReturn=false`）だが、Direct モードの Enter 素通しは
   改行になる。T-04 の期待値は「改行のみ可」として扱っている。
-- 直近の Windows 実機結果は `docs/TESTS.md` 4.1 章（2026-12-24、commit d7ded2c、run 51506741682）。
+- 直近の Windows 実機結果は `docs/TESTS.md` 4.1 章（T-01〜T-08: 2026-12-24、commit d7ded2c、run 51506741682 / T-09: 4.1.4 / T-10: 4.1.5）。
 
 
 ## T-09 TSF TIP E2E（`Invoke-TsfE2E.ps1`）
@@ -95,7 +96,8 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TsfE2E.ps1 `
 5. 言語リストを元に戻して `regsvr32 /u /s`（`-KeepRegistered` で残す）。
 
 結果: `results.json` / `report.md` / `diagnostics.txt` / `tsf-candidates-state.png` / `tsuzuri-learning.json`。
-終了コードは 0=PASS、1=FAIL あり。CI では `-f run_acceptance=false` を付けると tsf ジョブだけ回る。
+終了コードは 0=PASS、1=FAIL あり。CI で TSF だけ回すときは `-f run_acceptance=false -f run_tray=false`
+（`run_tray` の既定は `true` なので `-f run_acceptance=false` だけだと `tray-settings` も走る）。
 
 注意:
 - TSF DLL はアプリのプロセス内で動き、アプリ起動時の環境変数と `%APPDATA%\tsuzuri\tsuzuri.toml` を読む。
@@ -104,3 +106,43 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TsfE2E.ps1 `
   （TSF-12）。Edge のテストは学習の影響を受けない語（`tenki`）を使う。
 - 候補ポップアップは可視ウィンドウ（EnumWindows）またはアプリの UIA サブツリーで観測できなければ FAIL。
 - 最新の結果は `docs/TESTS.md` 4.1.4（2026-12-25、run 51822899342、commit 89c367d、候補ポップアップ実装 `ad74dc4` 後: PASS 12 / FAIL 0 / SKIP 1）。
+
+## T-10 タスクトレイ常駐・設定画面 E2E（`Invoke-TraySettingsE2E.ps1`）
+
+常駐モードのトレイ（`Shell_NotifyIconW`）と `--settings` の設定画面を、Windows の実ウィンドウ・コントロール・
+シェル登録・設定ファイルで検証する。`windows-acceptance.yml` の `tray-settings` ジョブが実行する。
+
+```powershell
+# ビルド（リポジトリルートで）
+cargo build -p tsuzuri-win --release --locked
+
+# 実行（Windows PowerShell 5.1 推奨。対話デスクトップ、管理者）
+powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TraySettingsE2E.ps1 `
+    -ExePath .\target\release\tsuzuri-win.exe -OutDir .\results\tray-settings
+```
+
+やること:
+1. 既存の `tsuzuri-win` が無いことを確認し、`%APPDATA%\tsuzuri\tsuzuri.toml` をバックアップして削除（finally で復元）。
+2. `--settings` で設定ウィンドウ（`TsuzuriSettingsWindowClass` / `Tsuzuri 設定`）を開き、コントロール一式・
+   未設定時の初期値（全 Edit 空、sidecar OFF、learning ON、combo 0）・リモート送信注意ラベル・推奨例ラベルを確認。
+3. 値を変更して保存（リモート URL、ダミー API キー、sidecar 有効・パス・ポート・追加引数、learning OFF 等）→
+   確認 MessageBox の保存先・注意・再起動案内 → `%APPDATA%\tsuzuri\tsuzuri.toml` の全項目と未変更項目の保持を検査。
+4. `--settings` を再実行して非秘密項目の復元と API キー欄の ES_PASSWORD マスクを確認し、無編集のまま再保存して
+   API キー等が保持されることを確認（ラウンドトリップ）。別起動ではキャンセルして exit 0・ファイルのハッシュ不変を確認。
+5. 常駐起動（`--config tray-test.toml`）で非表示の `TsuzuriTrayHostClass` ウィンドウ、プロセス生存、
+   `Shell_NotifyIconGetRect(hWnd, uID=1)` が S_OK で画面内の矩形を返すことを確認。
+6. トレイの右クリック通知（`WM_APP+101`／`WM_RBUTTONUP`）でメニューを開き、項目（モード切替・設定を開く・終了・区切り）を
+   確認して Escape で閉じる。`WM_COMMAND 1001` で あ→DIRECT→あ、`1002` で同プロセスの設定画面が開き、
+   保存先が `--config` の tray-test.toml・学習 OFF を反映し、1.2 秒後も可視、キャンセル後もプロセスとトレイが生存することを確認。
+7. `WM_COMMAND 1004` で exit 0、ウィンドウ・トレイアイコン（GetRect 失敗）・プロセスが残らないことを確認。
+
+結果: `results.json` / `report.md` / `diagnostics.txt` / `t10-*.png`（設定画面・保存メッセージ・トレイメニュー等）/
+各プロセスの `*.stdout.log`・`*.stderr.log`。終了コードは 0=PASS、1=FAIL あり、2=環境（既存の tsuzuri-win 稼働中など）。
+
+注意:
+- テストは既存の `tsuzuri-win` が動いていると単一インスタンス制約のため exit 2 で中止する（終了してから実行）。
+- API キーはダミー値のみ使用。リモート URL は `.invalid` ドメインで外部通信はしない。
+- パスワード付き Edit（ES_PASSWORD）の内容は他プロセスから `WM_GETTEXT` で読めない（空が返る）ため、
+  再読込後の API キーは ES_PASSWORD スタイルと、無編集で保存し直したときの値保持で確認する。
+- トレイメニューは実マウスではなく、トレイホストウィンドウへ Shell と同じコールバックメッセージと `WM_COMMAND` を送って駆動する。
+- 最新の結果は `docs/TESTS.md` 4.1.5（2026-12-25、run 51826852265、commit 5e0016d: PASS 17 / FAIL 0 / SKIP 0）。
