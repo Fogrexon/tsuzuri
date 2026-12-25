@@ -9,9 +9,12 @@ use tsuzuri_core::{
     TsuzuriConfig,
 };
 use tsuzuri_win::hook_policy::HookOptions;
+use tsuzuri_win::settings_model::resolve_settings_save_path;
 use tsuzuri_win::simulator::SimulatorFrontend;
 use tsuzuri_win::single_instance::{SingleInstanceError, SingleInstanceGuard};
 
+#[cfg(windows)]
+use tsuzuri_win::settings_ui::open_settings_window;
 #[cfg(windows)]
 use tsuzuri_win::win32_hook::Win32HookFrontend;
 
@@ -24,6 +27,7 @@ fn main() -> ExitCode {
 
     let args: Vec<String> = env::args().skip(1).collect();
     let mut use_sim = false;
+    let mut open_settings_only = false;
     let mut no_ui = false;
     let mut config_path: Option<PathBuf> = None;
     let mut cli_accept_injected = false;
@@ -34,6 +38,7 @@ fn main() -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--sim" => use_sim = true,
+            "--settings" => open_settings_only = true,
             "--no-ui" => no_ui = true,
             "--test-accept-injected" => cli_accept_injected = true,
             "--test-trace" => cli_trace = true,
@@ -61,12 +66,13 @@ fn main() -> ExitCode {
                     "tsuzuri-win — Tsuzuri Japanese IME vertical slice\n\
                      \n\
                      USAGE:\n\
-                       tsuzuri-win [--config <path>] [--sim] [--test-accept-injected] [--test-trace] [--test-trace-log <path>]\n\
+                       tsuzuri-win [--config <path>] [--sim] [--settings] [--no-ui] [--test-accept-injected] [--test-trace] [--test-trace-log <path>]\n\
                      \n\
                      OPTIONS:\n\
                        --config <path>          Path to tsuzuri.toml (or set TSUZURI_CONFIG)\n\
                        --sim                    Run interactive stdin simulator instead of Windows hook\n\
-                       --no-ui                  Disable resident Win32 candidate popup window\n\
+                       --settings               Open the GUI settings window to edit/save tsuzuri.toml\n\
+                       --no-ui                  Disable resident Win32 candidate popup & tray icon\n\
                        --test-accept-injected   [TEST ONLY] Accept external LLKHF_INJECTED keys (self SendInput stays excluded)\n\
                        --test-trace             [TEST ONLY] Emit JSONL hook/SendInput trace logs (default: OFF)\n\
                        --test-trace-log <path>  [TEST ONLY] Write JSONL trace logs to <path> (implies --test-trace)\n\
@@ -97,6 +103,23 @@ fn main() -> ExitCode {
             }
         }
         i += 1;
+    }
+
+    if open_settings_only {
+        let save_path = resolve_settings_save_path(config_path.as_deref());
+        #[cfg(windows)]
+        {
+            let _ = open_settings_window(save_path, true);
+            return ExitCode::SUCCESS;
+        }
+        #[cfg(not(windows))]
+        {
+            info!(
+                config_path = %save_path.display(),
+                "Settings GUI is only available on Windows; edit tsuzuri.toml directly on Linux/macOS."
+            );
+            return ExitCode::SUCCESS;
+        }
     }
 
     // Single-instance guard (TESTS.md T-01):
@@ -199,7 +222,8 @@ fn main() -> ExitCode {
     } else {
         #[cfg(windows)]
         {
-            let mut frontend = Win32HookFrontend::with_options(hook_options);
+            let mut frontend = Win32HookFrontend::with_options(hook_options)
+                .with_config_save_path(resolve_settings_save_path(config_path.as_deref()));
             if let Some(ref mgr) = sidecar_mgr {
                 frontend = frontend.with_sidecar_state(mgr.state_handle());
             }

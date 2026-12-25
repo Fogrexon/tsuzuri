@@ -18,6 +18,7 @@
 
 use std::cell::RefCell;
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -47,6 +48,8 @@ use crate::hook_policy::{
     evaluate_hook_event, is_self_sendinput_signature, HookOptions, HookTraceRecorder,
     SendInputStats, TSUZURI_SENDINPUT_SIGNATURE,
 };
+use crate::settings_model::resolve_settings_save_path;
+use crate::tray_ui::Win32TrayIcon;
 
 type SharedTrace = Rc<RefCell<Option<HookTraceRecorder>>>;
 
@@ -414,6 +417,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
 pub struct Win32HookFrontend {
     options: HookOptions,
     sidecar_state: Option<Arc<Mutex<SidecarState>>>,
+    config_save_path: Option<PathBuf>,
 }
 
 impl Win32HookFrontend {
@@ -425,11 +429,17 @@ impl Win32HookFrontend {
         Self {
             options,
             sidecar_state: None,
+            config_save_path: None,
         }
     }
 
     pub fn with_sidecar_state(mut self, state: Arc<Mutex<SidecarState>>) -> Self {
         self.sidecar_state = Some(state);
+        self
+    }
+
+    pub fn with_config_save_path(mut self, path: PathBuf) -> Self {
+        self.config_save_path = Some(path);
         self
     }
 }
@@ -515,10 +525,47 @@ impl InputFrontend for Win32HookFrontend {
         }
 
         let _guard = HookGuard(hook);
+        let _tray = if self.options.popup_ui_enabled {
+            let save_path = resolve_settings_save_path(self.config_save_path.as_deref());
+            Win32TrayIcon::create(
+                save_path,
+                self.sidecar_state.clone(),
+                Box::new(|| {
+                    HOOK_STATE.with(|cell| {
+                        cell.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|rt| unsafe { (*rt.session).mode() }))
+                            .unwrap_or(ImeMode::Hiragana)
+                    })
+                }),
+                Box::new(|| {
+                    HOOK_STATE.with(|cell| {
+                        cell.try_borrow_mut()
+                            .ok()
+                            .and_then(|mut g| {
+                                g.as_mut().map(|rt| unsafe {
+                                    let sess = &mut *rt.session;
+                                    let _ = dispatch_key_event(
+                                        sess,
+                                        &mut rt.sink,
+                                        KeyEvent::key(KeyCode::ToggleIme),
+                                    );
+                                    sess.mode()
+                                })
+                            })
+                            .unwrap_or(ImeMode::Hiragana)
+                    })
+                }),
+            )
+        } else {
+            None
+        };
+
         info!(
             engine = session.engine_name(),
             accept_injected = self.options.accept_injected,
             trace_enabled = self.options.trace_enabled,
+            tray_active = _tray.is_some(),
             "Tsuzuri Windows low-level hook active. Toggle IME with Hankaku/Zenkaku or Ctrl+Space. Press Ctrl+C in this console to stop."
         );
 

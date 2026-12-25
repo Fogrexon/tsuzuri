@@ -4,11 +4,16 @@
 //! entire workspace builds cleanly on Linux (`cargo check --workspace`).
 
 pub mod hook_policy;
+pub mod settings_model;
 pub mod simulator;
 pub mod single_instance;
 pub mod ui_layout;
 
 #[cfg(windows)]
 pub mod candidate_ui;
+#[cfg(windows)]
+pub mod settings_ui;
+#[cfg(windows)]
+pub mod tray_ui;
 #[cfg(windows)]
 pub mod win32_hook;
