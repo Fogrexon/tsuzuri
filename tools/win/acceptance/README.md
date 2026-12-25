@@ -1,7 +1,8 @@
 # Tsuzuri 受入テスト（tools/win/acceptance）
 
-`docs/TESTS.md` の T-01〜T-10 を Windows 実機で自動実行するスクリプト群。
-CI では `.github/workflows/windows-acceptance.yml`（workflow_dispatch）が `windows`・`tsf`・`tray-settings` の 3 ジョブで回す。
+`docs/TESTS.md` の T-01〜T-11 を Windows 実機で自動実行するスクリプト群。
+CI では `.github/workflows/windows-acceptance.yml`（workflow_dispatch）が `windows`・`tsf`・`tray-settings`・`real-model` の 4 ジョブで回す
+（`real-model` は `-f run_real_model=true` の opt-in、既定 OFF）。
 
 | ファイル | 担当 |
 |---|---|
@@ -10,6 +11,7 @@ CI では `.github/workflows/windows-acceptance.yml`（workflow_dispatch）が `
 | `stub_openai_server.py` | T-07 の「変換待ちを挟む」条件用の OpenAI 互換スタブ（stdlib のみ）。遅延 ms を指定でき、プロンプトの「読み: カタカナ」をひらがなに戻して candidates として返す |
 | `Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E。`tsuzuri_tsf.dll` を登録→ja-JP の入力プロファイルに設定→メモ帳/Edge で打鍵し、確定・Esc・候補切替・候補ポップアップ・学習辞書を実測する（PowerShell 5.1 + 対話デスクトップ） |
 | `Invoke-TraySettingsE2E.ps1` | T-10 トレイ常駐・設定画面 E2E。`--settings` のウィンドウ・コントロール・未設定時初期値・注意書き・保存→TOML 反映→再読込→キャンセル、常駐起動のトレイ登録（`Shell_NotifyIconGetRect`）・メニュー・モード切替・トレイからの設定画面起動・終了を実測する（PowerShell 5.1 + 対話デスクトップ） |
+| `Invoke-RealModelE2E.ps1` | T-11 実モデル E2E。サイドカー有効の tsuzuri-win で実 llama-server.exe + 最終 GGUF を変換（nihongo→日本語、ashita→明日）し、/health・/v1/models・/metrics 増加・子プロセス・反復速度 p50/p95・トレイ終了を確認。TSF 経由の実モデル変換も確認する（PowerShell 5.1 + 対話デスクトップ） |
 
 ## 実行（ローカル Windows）
 
@@ -68,7 +70,7 @@ pwsh -NoProfile -STA -File .\tools\win\acceptance\Invoke-T07KeyDrop.ps1 `
   連鎖的に FAIL になる（判定を読み解くときは最初の FAIL と `tsuzuri-stderr.log` の panic を見る）。
 - テスト用エディタは複数行 TextBox（`AcceptsReturn=false`）だが、Direct モードの Enter 素通しは
   改行になる。T-04 の期待値は「改行のみ可」として扱っている。
-- 直近の Windows 実機結果は `docs/TESTS.md` 4.1 章（T-01〜T-08: 2026-12-24、commit d7ded2c、run 51506741682 / T-09: 4.1.4 / T-10: 4.1.5）。
+- 直近の Windows 実機結果は `docs/TESTS.md` 4.1 章（T-01〜T-08: 2026-12-24、commit d7ded2c、run 51506741682 / T-09: 4.1.4 / T-10: 4.1.5 / T-11: 4.1.6）。
 
 
 ## T-09 TSF TIP E2E（`Invoke-TsfE2E.ps1`）
@@ -146,3 +148,62 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TraySettingsE
   再読込後の API キーは ES_PASSWORD スタイルと、無編集で保存し直したときの値保持で確認する。
 - トレイメニューは実マウスではなく、トレイホストウィンドウへ Shell と同じコールバックメッセージと `WM_COMMAND` を送って駆動する。
 - 最新の結果は `docs/TESTS.md` 4.1.5（2026-12-25、run 51826852265、commit 5e0016d: PASS 17 / FAIL 0 / SKIP 0）。
+
+## T-11 実モデル E2E（`Invoke-RealModelE2E.ps1`）
+
+スタブ/dummy ではなく、実 `llama-server.exe`（llama.cpp）と最終 GGUF `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` で
+Windows 実機の変換を確認する。`windows-acceptance.yml` の `real-model` ジョブ（`-f run_real_model=true` の opt-in、既定 OFF）が実行する。
+
+### 固定バージョン・取得元
+
+| 項目 | 値 |
+|---|---|
+| llama.cpp | **b13712** / `llama-b13712-bin-win-cpu-x64.zip`（27,791,311 bytes、SHA-256 `6581956c33d377e206cb29090cbc36266412b47c2e9a20f710739e7f1ab3957a`） |
+| 取得元 | `https://github.com/ggml-org/llama.cpp/releases/download/b13712/llama-b13712-bin-win-cpu-x64.zip` |
+| モデル | Release `v0.2.0` の資産 `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`（98,973,216 bytes、SHA-256 `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04`） |
+| モデル取得 | GitHub API `GET /repos/Fogrexon/tsuzuri/releases/assets/<id>` + `Accept: application/octet-stream` + `Authorization: Bearer $GITHUB_TOKEN`（ログへ出さない） |
+
+### 実行（ローカル Windows）
+
+```powershell
+# 1) llama.cpp を展開し、llama-server.exe のパスを決める
+#    （PowerShell 7 を推奨。zip は上記 URL から）
+Expand-Archive .\llama-b13712-bin-win-cpu-x64.zip -DestinationPath .\llama-b13712
+$llama = (Get-ChildItem .\llama-b13712 -Recurse -Filter llama-server.exe | Select-Object -First 1).FullName
+
+# 2) モデルは認証付きで手動ダウンロードして置く（SHA-256 を確認）
+# 3) テスト実行（PowerShell 5.1 + 対話デスクトップ、管理者推奨）
+powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-RealModelE2E.ps1 `
+    -ExePath .\target\release\tsuzuri-win.exe `
+    -SidecarBinary $llama `
+    -ModelPath .\models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf `
+    -TsfDllPath .\target\release\tsuzuri_tsf.dll `
+    -LlamaTag b13712 -LlamaZipSha256 6581956c33d377e206cb29090cbc36266412b47c2e9a20f710739e7f1ab3957a `
+    -OutDir .\results\real-model
+```
+
+やること（判定 16 項目）:
+1. 前提: `llama-server.exe` と GGUF の存在、GGUF サイズ 98,973,216 bytes・SHA-256 一致。
+2. `tsuzuri-win.exe --config <生成 TOML>`（`[engine] model`, `prompt_format="jinen_zenz"`、`[sidecar] enabled=true`,
+   `binary_path`/`model_path`/`model_sha256`/空き `port`/`extra_args=["--ctx-size","512","--metrics","--no-webui"]`,
+   `startup_timeout_ms=120000`、`[learning] enabled=false`）を `--test-accept-injected --test-trace-log` 付きで起動。
+3. 常駐・フック起動、`/health` 200、`engine="LocalLlama"`、子 `llama-server.exe` のコマンドライン（モデルパス・`--port`・
+   `--metrics`）、`/v1/models`（`n_vocab=6000` 等）を確認。
+4. 検証エディタで `nihongo` + Enter → **日本語**、`ashita` + Enter → **明日**（FixedDummy の辞書に無い語）。
+   `/metrics` の `llamacpp:prompt_tokens_total` / `llamacpp:n_decode_total` の増加で実モデル応答を確認。
+5. `ashita` + Enter を 5 回反復し全成功を確認、Enter→確定の参考速度 p50 / p95 を記録。
+6. トレイの終了コマンド（`WM_COMMAND 1004`）で exit 0、子 llama-server 消滅、`/health` 接続不可を確認。
+7. `-TsfDllPath` 指定時は、別途 `llama-server.exe` を単独起動し、`TSUZURI_ENDPOINT=http://127.0.0.1:<port>`・
+   `TSUZURI_MODEL=zenz-v3.2-small-tsuzuri-typo`・`TSUZURI_PROMPT_FORMAT=jinen_zenz` でメモ帳（TSF TIP）を起動し、
+   `nihongo`→日本語、`ashita`→明日、`/metrics` 増加、llama-server の推論ログを確認（終了時に言語リスト復元・`regsvr32 /u`）。
+
+結果: `results.json` / `report.md` / `diagnostics.txt` / `t11-config.toml` / `t11-converted.png` / `t11-tsf-converted.png` /
+`t11-v1-models.json` / `t11-metrics-*.txt` / `t11-latency.csv` / `t11-tsf-metrics-*.txt` / `tsuzuri-stdout.log` /
+`tsuzuri-stderr.log` / `tsuzuri-trace.jsonl` / `tsf-llama.stderr.log`。終了コード 0=PASS、1=FAIL あり、2=環境。
+
+注意:
+- 既存の `tsuzuri-win` / `llama-server` が動いていると単一インスタンス・プロセス確認のため exit 2 で中止する。
+- サイドカーの llama-server は実装で `Stdio::null` 起動のため、サイドカーのログは取れない（`/metrics` と
+  `/v1/models`、子プロセス、`engine="LocalLlama"`、`ashita`→`明日` が証跡）。TSF 用の単独 llama-server はログを保存する。
+- CPU ランナーの速度は参考値。秘密鍵/API キーは使わない（`GITHUB_TOKEN` は標準のもののみ、ログへ出さない）。
+- 最新の結果は `docs/TESTS.md` 4.1.6（2026-12-25、run 51830627143、commit 23bc770: PASS 16 / FAIL 0 / SKIP 0、p50 143.0 ms / p95 157.5 ms）。
