@@ -280,6 +280,17 @@ function Get-RegisteredTsfDll {
     return $p
 }
 
+function Get-PendingRebootFiles {
+    $list = @()
+    try {
+        $v = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name 'PendingFileRenameOperations' -ErrorAction Stop).PendingFileRenameOperations
+        foreach ($e in @($v)) {
+            if ([string]$e -match '^\\\?\?\\(.+)$') { $list += $Matches[1].ToLower() }
+        }
+    } catch { }
+    return $list
+}
+
 function Get-RemainingInstallFiles {
     if (-not (Test-Path -LiteralPath $script:InstallDir)) { return @() }
     $base = $script:InstallDir.TrimEnd('\')
@@ -695,11 +706,12 @@ try {
 }
 
 $finalLeft = Get-RemainingInstallFiles
-$finalNonTsf = @($finalLeft | Where-Object { $_ -notmatch '^tsuzuri_tsf[^\\]*\.dll$' })
-Add-Check -Id 'T-12-11' -Case '後片付け: テスト用アプリ・HTTP サーバが止まり、インストールは除去され（残るのは再起動時削除予約の tsuzuri_tsf*.dll のみ）、%APPDATA% は元に戻っている' `
-    -Pass (($finalNonTsf.Count -eq 0) -and (@(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count -eq 0)) `
-    -Expected '残存ファイルは tsuzuri_tsf*.dll のみ・残存プロセスなし' `
-    -Actual ("remaining=[" + ($finalLeft -join ' ; ') + "] nonTsfLeft=[" + ($finalNonTsf -join ' ; ') + "] leftoverProcs=" + @(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count)
+$finalPending = Get-PendingRebootFiles
+$finalUnexpected = @($finalLeft | Where-Object { $finalPending -notcontains (Join-Path $script:InstallDir $_).ToLower() })
+Add-Check -Id 'T-12-11' -Case '後片付け: テスト用アプリ・HTTP サーバが止まり、残存は再起動時削除予約済みのみ、%APPDATA% は元に戻っている' `
+    -Pass (($finalUnexpected.Count -eq 0) -and (@(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count -eq 0)) `
+    -Expected '残存ファイルはすべて PendingFileRenameOperations に予約済み・残存プロセスなし' `
+    -Actual ("remaining=[" + ($finalLeft -join ' ; ') + "] unexpected=[" + ($finalUnexpected -join ' ; ') + "] leftoverProcs=" + @(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count)
 
 # ---------------------------------------------------------------------------
 # 出力

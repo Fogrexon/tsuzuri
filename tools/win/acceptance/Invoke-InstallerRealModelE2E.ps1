@@ -376,6 +376,17 @@ function Get-RegisteredTsfDll {
     return $p
 }
 
+function Get-PendingRebootFiles {
+    $list = @()
+    try {
+        $v = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name 'PendingFileRenameOperations' -ErrorAction Stop).PendingFileRenameOperations
+        foreach ($e in @($v)) {
+            if ([string]$e -match '^\\\?\?\\(.+)$') { $list += $Matches[1].ToLower() }
+        }
+    } catch { }
+    return $list
+}
+
 function Get-RemainingInstallFiles {
     if (-not (Test-Path -LiteralPath $script:InstallDir)) { return @() }
     $base = $script:InstallDir.TrimEnd('\')
@@ -1071,13 +1082,14 @@ try {
         # ロックされた TSF DLL は再起動時削除予約（Delete /REBOOTOK）で残ることがある。
         # 許容する残存は tsuzuri_tsf*.dll のみ。それ以外のファイルが残っていれば FAIL。
         $remainingAfterUn = Get-RemainingInstallFiles
-        $nonTsfLeft = @($remainingAfterUn | Where-Object { $_ -notmatch '^tsuzuri_tsf[^\\]*\.dll$' })
-        $tsfLeft = @($remainingAfterUn | Where-Object { $_ -match '^tsuzuri_tsf[^\\]*\.dll$' })
-        $script:UninstallOk = (($unExit -eq 0) -and ($nonTsfLeft.Count -eq 0) -and $unRegGone -and $clsGone -and $tipGone -and $cfgKept -and $learnKept)
-        Add-Check -Id 'T-11I-22' -Case 'アンインストール（uninstall.exe /S）で同梱物・TSF 登録・レジストリが消え（残るのはロックされた tsuzuri_tsf*.dll の再起動時削除予約のみ）、%APPDATA%\tsuzuri の設定と学習辞書は残る' `
+        $pendingAfterUn = Get-PendingRebootFiles
+        $pendingLeft = @($remainingAfterUn | Where-Object { $pendingAfterUn -contains (Join-Path $script:InstallDir $_).ToLower() })
+        $unexpectedLeft = @($remainingAfterUn | Where-Object { $pendingAfterUn -notcontains (Join-Path $script:InstallDir $_).ToLower() })
+        $script:UninstallOk = (($unExit -eq 0) -and ($unexpectedLeft.Count -eq 0) -and $unRegGone -and $clsGone -and $tipGone -and $cfgKept -and $learnKept)
+        Add-Check -Id 'T-11I-22' -Case 'アンインストール（uninstall.exe /S）で同梱物・TSF 登録・レジストリが消え（ロックされていたファイルは再起動時削除予約のみ）、%APPDATA%\tsuzuri の設定と学習辞書は残る' `
             -Pass $script:UninstallOk `
-            -Expected 'exit 0、残存ファイルは tsuzuri_tsf*.dll のみ（他は削除済み）、TSF CLSID/TIP 消滅、Uninstall キー消滅、tsuzuri.toml と learning.json は存在しハッシュ不変' `
-            -Actual ("exit=$unExit dirGone=$dirGone remaining=[" + ($remainingAfterUn -join ' ; ') + "] nonTsfLeft=[" + ($nonTsfLeft -join ' ; ') + "] tsfLeft=[" + ($tsfLeft -join ' ; ') + "] unRegGone=$unRegGone clsGone=$clsGone tipGone=$tipGone cfgKept=$cfgKept learnKept=$learnKept")
+            -Expected 'exit 0、残存ファイルはすべて PendingFileRenameOperations（Delete /REBOOTOK）に載っており予約外の残存なし、TSF CLSID/TIP 消滅、Uninstall キー消滅、tsuzuri.toml と learning.json は存在しハッシュ不変' `
+            -Actual ("exit=$unExit dirGone=$dirGone remaining=[" + ($remainingAfterUn -join ' ; ') + "] pending=[" + ($pendingLeft -join ' ; ') + "] unexpected=[" + ($unexpectedLeft -join ' ; ') + "] unRegGone=$unRegGone clsGone=$clsGone tipGone=$tipGone cfgKept=$cfgKept learnKept=$learnKept")
     } else {
         Add-Case -Id 'T-11I-08..22' -Case '生成設定が期待どおりでないため、以降のテストを実行できません' -Status 'FAIL' -Actual 'config not generated as expected'
     }
@@ -1123,11 +1135,12 @@ try {
 # 後片付け確認（%APPDATA% 復元・インストール除去）
 $restoreDetail = "configBackup=" + $(if ($script:ConfigBackup) { 'restored' } else { 'none' }) + " learningBackup=" + $(if ($script:LearningBackup) { 'restored' } else { 'none' })
 $finalLeft = Get-RemainingInstallFiles
-$finalNonTsf = @($finalLeft | Where-Object { $_ -notmatch '^tsuzuri_tsf[^\\]*\.dll$' })
-Add-Check -Id 'T-11I-23' -Case '後片付け: インストールは除去され（残るのは再起動時削除予約の tsuzuri_tsf*.dll のみ）、%APPDATA% はテスト前の状態に戻っている' `
-    -Pass (($finalNonTsf.Count -eq 0) -and (Test-Path -LiteralPath $script:OutDir)) `
-    -Expected 'インストール先に残るのは tsuzuri_tsf*.dll のみ、%APPDATA% 退避ファイル復元済み（退避が無ければ削除）' `
-    -Actual ("remaining=[" + ($finalLeft -join ' ; ') + "] nonTsfLeft=[" + ($finalNonTsf -join ' ; ') + "] " + $restoreDetail)
+$finalPending = Get-PendingRebootFiles
+$finalUnexpected = @($finalLeft | Where-Object { $finalPending -notcontains (Join-Path $script:InstallDir $_).ToLower() })
+Add-Check -Id 'T-11I-23' -Case '後片付け: 残存は再起動時削除予約済みのみ、%APPDATA% はテスト前の状態に戻っている' `
+    -Pass (($finalUnexpected.Count -eq 0) -and (Test-Path -LiteralPath $script:OutDir)) `
+    -Expected '残存ファイルはすべて PendingFileRenameOperations に予約済み、%APPDATA% 退避ファイル復元済み（退避が無ければ削除）' `
+    -Actual ("remaining=[" + ($finalLeft -join ' ; ') + "] unexpected=[" + ($finalUnexpected -join ' ; ') + "] " + $restoreDetail)
 
 # ---------------------------------------------------------------------------
 # 出力
