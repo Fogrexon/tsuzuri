@@ -104,6 +104,9 @@ try {
     } else {
         Write-Host "install dir does not exist after install"
     }
+    Write-Host "config exists after install: $(Test-Path $config)"
+    if (Test-Path $config) { Write-Host ("config content:`n" + (Get-Content $config -Raw)) }
+    Write-Host "TSF CLSID key exists after install: $(Test-Path $clsidKey)"
     if ($installProc.ExitCode -ne 0) { throw "installer exited with $($installProc.ExitCode)" }
     Wait-Until { Test-Path $exe } "file $exe after install"
     Wait-Until { Test-Path $dll } "file $dll after install"
