@@ -6,6 +6,7 @@
 #   tray-settings : T-10 トレイ常駐・設定画面。run_tray=true で実行（既定）
 #   real-model    : T-11 実モデル（llama.cpp b13712 + 最終 GGUF）。run_real_model=true の opt-in（既定 false）
 #   update        : T-12 自動アップデート E2E（旧→新の自己更新・保持・ロールバック）。常に実行（必須ゲート）
+#   ime-interaction : T-14〜T-17 IME 競合・Backspace・フォーカス。run_ime_interaction=true の opt-in（修正後に有効化）
 # 結果は artifacts の results/ に残る。どれかが FAIL なら最終ステップで exit 1。
 name: windows-acceptance
 
@@ -42,6 +43,14 @@ on:
           - 'false'
       run_real_model:
         description: 'T-11 実モデル E2E（同梱インストーラ v0.3.0 + 手動 llama.cpp/GGUF、ダウンロードあり・既定 OFF）を実行する'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+      run_ime_interaction:
+        description: 'T-14〜T-17 IME 競合・Backspace・フォーカス E2E（IME 修正後に有効化）を実行する'
         required: false
         default: 'false'
         type: choice
@@ -299,6 +308,47 @@ jobs:
         with:
           name: windows-real-model-results
           path: results/
+          if-no-files-found: warn
+
+  ime-interaction:
+    name: IME interaction E2E (T-14..T-17)
+    if: ${{ github.event.inputs.run_ime_interaction == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: environment info
+        shell: pwsh
+        run: |
+          "user=$(whoami) session=$([System.Diagnostics.Process]::GetCurrentProcess().SessionId) interactive=$([Environment]::UserInteractive)"
+          exit 0
+
+      - name: build tsuzuri-win and tsuzuri_tsf.dll
+        shell: pwsh
+        run: |
+          cargo build -p tsuzuri-win --release --locked
+          cargo build -p tsuzuri-tsf --release --locked
+
+      - name: T-14..T-17 IME interaction E2E
+        shell: pwsh
+        run: |
+          powershell.exe -STA -NoProfile -File tools\win\acceptance\Invoke-ImeInteractionE2E.ps1 `
+            -ExePath target\release\tsuzuri-win.exe `
+            -TsfDllPath target\release\tsuzuri_tsf.dll `
+            -OutDir results\ime-interaction
+          $code = $LASTEXITCODE
+          "ime_interaction_exit=$code"
+          if (Test-Path results\ime-interaction\report.md) { Get-Content results\ime-interaction\report.md -Encoding UTF8 }
+          if (Test-Path results\ime-interaction\diagnostics.txt) { Get-Content results\ime-interaction\diagnostics.txt -Encoding UTF8 }
+          exit $code
+
+      - name: upload T-14..T-17 results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-ime-interaction-results
+          path: results/ime-interaction/
           if-no-files-found: warn
 
   update:
