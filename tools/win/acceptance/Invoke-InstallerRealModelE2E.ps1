@@ -1005,6 +1005,17 @@ try {
         # -------------------------------------------------------------------
         $cfgShaBeforeUn = Get-FileSha -Path $script:ConfigPath
         $learnShaBeforeUn = Get-FileSha -Path $script:LearningPath
+        # 診断: tsuzuri_tsf.dll をロードしているプロセスを列挙（アンインストールで削除できない場合の切り分け）
+        $holders = @()
+        try {
+            foreach ($pr in @(Get-Process -ErrorAction SilentlyContinue)) {
+                try {
+                    $mm = $pr.Modules | Where-Object { $_.ModuleName -ieq 'tsuzuri_tsf.dll' } | Select-Object -First 1
+                    if ($mm) { $holders += ($pr.ProcessName + ':' + $pr.Id) }
+                } catch { }
+            }
+        } catch { }
+        Diag ("tsuzuri_tsf.dll holders before uninstall: [" + ($holders -join ', ') + "]")
         $un = Start-Process -FilePath $script:Uninstaller -ArgumentList '/S' -Wait -PassThru
         $unExit = $un.ExitCode
         $dirGone = $false

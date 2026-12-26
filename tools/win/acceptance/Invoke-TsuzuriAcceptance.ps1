@@ -95,6 +95,26 @@ public class AccNative
     [DllImport("user32.dll")]
     public static extern IntPtr GetKeyboardLayout(uint idThread);
 
+    [DllImport("user32.dll")]
+    public static extern uint MapVirtualKeyExW(uint uCode, uint uMapType, IntPtr hkl);
+
+    [DllImport("user32.dll", SetLastError = false)]
+    public static extern int ToUnicodeEx(uint wVirtKey, uint wScanCode, byte[] lpKeyState, [Out] char[] pwszBuff, int cchBuff, uint wFlags, IntPtr dwhkl);
+
+    [DllImport("user32.dll")]
+    public static extern int GetKeyboardLayoutList(int nBuff, [Out] IntPtr[] lpList);
+
+    public static string ProbeToUnicode(IntPtr hkl, uint vk, bool shift)
+    {
+        byte[] ks = new byte[256];
+        if (shift) { ks[0x10] = 0x80; ks[0xA0] = 0x80; }
+        uint scan = MapVirtualKeyExW(vk, 0, hkl);
+        char[] buf = new char[8];
+        int ret = ToUnicodeEx(vk, scan, ks, buf, 8, 4, hkl);
+        string r = ret < 0 ? "dead" : (ret == 0 ? "none" : new string(buf, 0, ret));
+        return "vk=0x" + vk.ToString("X2") + " shift=" + shift + " scan=0x" + scan.ToString("X2") + " ret=" + ret + " -> [" + r + "]";
+    }
+
     public static INPUT VirtualKey(ushort vk, bool keyUp)
     {
         INPUT input = new INPUT();
@@ -821,6 +841,20 @@ $hklUs = [AccNative]::LoadKeyboardLayoutW('00000409', 0x00000001)
 $hklJis = [AccNative]::LoadKeyboardLayoutW('00000411', 0x00000001)
 $jisLoaded = ($hklJis -ne [IntPtr]::Zero) -and ($hklUs -ne [IntPtr]::Zero)
 Write-Host ("[T-13] origHkl=0x{0:X} hklUs=0x{1:X} hklJis=0x{2:X}" -f $origHkl.ToInt64(), $hklUs.ToInt64(), $hklJis.ToInt64())
+try {
+    foreach ($vk in @(0xE2, 0xC0, 0xBA, 0xBB, 0xDE, 0xDB, 0xDD, 0xBD, 0xDC)) {
+        Write-Host ("[T-13 probe] JIS " + [AccNative]::ProbeToUnicode($hklJis, [uint32]$vk, $false))
+        Write-Host ("[T-13 probe] JIS " + [AccNative]::ProbeToUnicode($hklJis, [uint32]$vk, $true))
+        Write-Host ("[T-13 probe] US  " + [AccNative]::ProbeToUnicode($hklUs, [uint32]$vk, $false))
+    }
+    $hklList = New-Object IntPtr[] 64
+    $hklCount = [AccNative]::GetKeyboardLayoutList(64, $hklList)
+    Write-Host ("[T-13 layouts] n=" + $hklCount + " " + (($hklList[0..($hklCount - 1)] | ForEach-Object { '0x{0:X}' -f $_.ToInt64() }) -join ' '))
+    try {
+        $kl = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411' -ErrorAction Stop
+        Write-Host ("[T-13 klid 00000411] Layout File=" + $kl.'Layout File' + " Layout Text=" + $kl.'Layout Text')
+    } catch { Write-Host ("[T-13 klid] err: " + $_) }
+} catch { Write-Host ("[T-13 probe] err: " + $_) }
 if (-not $jisLoaded) {
     Add-Case -Id 'T-13' -Case 'JIS 配列の記号入力' -Status 'SKIP' -Detail 'LoadKeyboardLayout(00000409/00000411) が失敗'
 }
