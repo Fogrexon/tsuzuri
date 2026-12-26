@@ -17,4 +17,6 @@ pub mod settings_ui;
 #[cfg(windows)]
 pub mod tray_ui;
 #[cfg(windows)]
+pub mod updater_win;
+#[cfg(windows)]
 pub mod win32_hook;

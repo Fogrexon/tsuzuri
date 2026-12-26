@@ -44,6 +44,9 @@ pub struct SettingsFormData {
     // Input & Learning
     pub enter_behavior: EnterBehavior,
     pub learning_enabled: bool,
+    // Auto-update
+    pub update_auto_check: bool,
+    pub update_auto_apply: bool,
 }
 
 impl fmt::Debug for SettingsFormData {
@@ -70,6 +73,8 @@ impl fmt::Debug for SettingsFormData {
             .field("sidecar_port", &self.sidecar_port)
             .field("enter_behavior", &self.enter_behavior)
             .field("learning_enabled", &self.learning_enabled)
+            .field("update_auto_check", &self.update_auto_check)
+            .field("update_auto_apply", &self.update_auto_apply)
             .finish()
     }
 }
@@ -119,6 +124,8 @@ impl SettingsFormData {
             sidecar_extra_args: cfg.sidecar.extra_args.join(" "),
             enter_behavior: cfg.input.enter_behavior,
             learning_enabled: cfg.learning.enabled,
+            update_auto_check: cfg.update.auto_check,
+            update_auto_apply: cfg.update.auto_apply,
         }
     }
 
@@ -175,6 +182,8 @@ impl SettingsFormData {
 
         out.input.enter_behavior = self.enter_behavior;
         out.learning.enabled = self.learning_enabled;
+        out.update.auto_check = self.update_auto_check;
+        out.update.auto_apply = self.update_auto_apply;
 
         Ok(out)
     }
@@ -215,6 +224,8 @@ mod tests {
         assert!(form.sidecar_model_path.is_empty());
         assert!(form.sidecar_model_url.is_empty());
         assert!(!form.is_remote_selected());
+        assert!(form.update_auto_check);
+        assert!(!form.update_auto_apply);
     }
 
     #[test]
@@ -239,6 +250,8 @@ mod tests {
         form.sidecar_port = "18080".into();
         form.sidecar_extra_args = "--ctx-size 512 -ngl 99".into();
         form.learning_enabled = false;
+        form.update_auto_check = false;
+        form.update_auto_apply = true;
 
         assert!(form.is_remote_selected());
         let dbg_str = format!("{form:?}");
@@ -258,6 +271,8 @@ mod tests {
         assert_eq!(reloaded.sidecar.port, 18080);
         assert_eq!(reloaded.sidecar.extra_args, vec!["--ctx-size", "512", "-ngl", "99"]);
         assert!(!reloaded.learning.enabled);
+        assert!(!reloaded.update.auto_check);
+        assert!(reloaded.update.auto_apply);
 
         let _ = std::fs::remove_file(&path);
     }

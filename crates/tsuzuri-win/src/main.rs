@@ -6,7 +6,7 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use tsuzuri_core::{
     build_engine, build_learning_dictionary, ImeSession, InputFrontend, SidecarManager,
-    TsuzuriConfig,
+    TsuzuriConfig, CURRENT_APP_VERSION,
 };
 use tsuzuri_win::hook_policy::HookOptions;
 use tsuzuri_win::settings_model::resolve_settings_save_path;
@@ -15,6 +15,8 @@ use tsuzuri_win::single_instance::{SingleInstanceError, SingleInstanceGuard};
 
 #[cfg(windows)]
 use tsuzuri_win::settings_ui::open_settings_window;
+#[cfg(windows)]
+use tsuzuri_win::updater_win::{run_apply_update_helper, ApplyUpdateHelperArgs};
 #[cfg(windows)]
 use tsuzuri_win::win32_hook::Win32HookFrontend;
 
@@ -33,15 +35,61 @@ fn main() -> ExitCode {
     let mut cli_accept_injected = false;
     let mut cli_trace = false;
     let mut cli_trace_log: Option<PathBuf> = None;
+    let mut apply_update_helper = false;
+    let mut helper_installer: Option<PathBuf> = None;
+    let mut helper_install_dir: Option<PathBuf> = None;
+    let mut helper_expected_version: Option<String> = None;
+    let mut helper_parent_pid: u32 = 0;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--version" | "-V" => {
+                println!("tsuzuri-win {CURRENT_APP_VERSION}");
+                return ExitCode::SUCCESS;
+            }
             "--sim" => use_sim = true,
             "--settings" => open_settings_only = true,
             "--no-ui" => no_ui = true,
             "--test-accept-injected" => cli_accept_injected = true,
             "--test-trace" => cli_trace = true,
+            "--apply-update-helper" => apply_update_helper = true,
+            "--installer" => {
+                if let Some(next) = args.get(i + 1) {
+                    helper_installer = Some(PathBuf::from(next));
+                    i += 1;
+                } else {
+                    error!("--installer requires a file path");
+                    return ExitCode::FAILURE;
+                }
+            }
+            "--install-dir" => {
+                if let Some(next) = args.get(i + 1) {
+                    helper_install_dir = Some(PathBuf::from(next));
+                    i += 1;
+                } else {
+                    error!("--install-dir requires a directory path");
+                    return ExitCode::FAILURE;
+                }
+            }
+            "--expected-version" => {
+                if let Some(next) = args.get(i + 1) {
+                    helper_expected_version = Some(next.clone());
+                    i += 1;
+                } else {
+                    error!("--expected-version requires a version string");
+                    return ExitCode::FAILURE;
+                }
+            }
+            "--parent-pid" => {
+                if let Some(next) = args.get(i + 1) {
+                    helper_parent_pid = next.parse::<u32>().unwrap_or(0);
+                    i += 1;
+                } else {
+                    error!("--parent-pid requires a numeric PID");
+                    return ExitCode::FAILURE;
+                }
+            }
             "--test-trace-log" => {
                 if let Some(next) = args.get(i + 1) {
                     cli_trace_log = Some(PathBuf::from(next));
@@ -69,6 +117,7 @@ fn main() -> ExitCode {
                        tsuzuri-win [--config <path>] [--sim] [--settings] [--no-ui] [--test-accept-injected] [--test-trace] [--test-trace-log <path>]\n\
                      \n\
                      OPTIONS:\n\
+                       --version, -V            Print Tsuzuri version and exit\n\
                        --config <path>          Path to tsuzuri.toml (or set TSUZURI_CONFIG)\n\
                        --sim                    Run interactive stdin simulator instead of Windows hook\n\
                        --settings               Open the GUI settings window to edit/save tsuzuri.toml\n\
@@ -93,7 +142,10 @@ fn main() -> ExitCode {
                        TSUZURI_SIDECAR_PORT         Local port for managed sidecar\n\
                        TSUZURI_TEST_ACCEPT_INJECTED 1 | true to enable test injected mode (default: OFF)\n\
                        TSUZURI_TEST_TRACE           1 | true to enable JSONL key/SendInput trace (default: OFF)\n\
-                       TSUZURI_TEST_TRACE_LOG       File path for JSONL trace log (implies trace ON)"
+                       TSUZURI_TEST_TRACE_LOG       File path for JSONL trace log (implies trace ON)\n\
+                       TSUZURI_UPDATE_AUTO_CHECK    true | false (default: true)\n\
+                       TSUZURI_UPDATE_AUTO_APPLY    true | false (default: false)\n\
+                       TSUZURI_UPDATE_MANIFEST_URL  Override latest.json URL for testing"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -105,11 +157,43 @@ fn main() -> ExitCode {
         i += 1;
     }
 
+    if apply_update_helper {
+        #[cfg(windows)]
+        {
+            let (Some(installer_path), Some(install_dir), Some(expected_version)) = (
+                helper_installer,
+                helper_install_dir,
+                helper_expected_version,
+            ) else {
+                error!("--apply-update-helper requires --installer, --install-dir, and --expected-version");
+                return ExitCode::FAILURE;
+            };
+            return run_apply_update_helper(ApplyUpdateHelperArgs {
+                installer_path,
+                install_dir,
+                expected_version,
+                parent_pid: helper_parent_pid,
+                config_path,
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (
+                helper_installer,
+                helper_install_dir,
+                helper_expected_version,
+                helper_parent_pid,
+            );
+            error!("--apply-update-helper is only supported on Windows");
+            return ExitCode::FAILURE;
+        }
+    }
+
     if open_settings_only {
         let save_path = resolve_settings_save_path(config_path.as_deref());
         #[cfg(windows)]
         {
-            let _ = open_settings_window(save_path, true);
+            let _ = open_settings_window(save_path, true, None);
             return ExitCode::SUCCESS;
         }
         #[cfg(not(windows))]
@@ -223,7 +307,8 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         {
             let mut frontend = Win32HookFrontend::with_options(hook_options)
-                .with_config_save_path(resolve_settings_save_path(config_path.as_deref()));
+                .with_config_save_path(resolve_settings_save_path(config_path.as_deref()))
+                .with_update_config(config.update.clone());
             if let Some(ref mgr) = sidecar_mgr {
                 frontend = frontend.with_sidecar_state(mgr.state_handle());
             }

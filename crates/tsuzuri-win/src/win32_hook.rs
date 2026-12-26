@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use tracing::{debug, error, info, warn};
 use tsuzuri_core::{
     dispatch_key_event, CompositionView, FrontendError, ImeMode, ImePhase, ImeSession,
-    InputFrontend, KeyCode, KeyEvent, Modifiers, SidecarState, TextOutputSink,
+    InputFrontend, KeyCode, KeyEvent, Modifiers, SidecarState, TextOutputSink, UpdateConfig,
 };
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -52,6 +52,7 @@ use crate::key_layout::{
 };
 use crate::settings_model::resolve_settings_save_path;
 use crate::tray_ui::Win32TrayIcon;
+use crate::updater_win::Win32UpdateService;
 
 type SharedTrace = Rc<RefCell<Option<HookTraceRecorder>>>;
 
@@ -408,6 +409,7 @@ pub struct Win32HookFrontend {
     options: HookOptions,
     sidecar_state: Option<Arc<Mutex<SidecarState>>>,
     config_save_path: Option<PathBuf>,
+    update_config: UpdateConfig,
 }
 
 impl Win32HookFrontend {
@@ -420,6 +422,7 @@ impl Win32HookFrontend {
             options,
             sidecar_state: None,
             config_save_path: None,
+            update_config: UpdateConfig::default(),
         }
     }
 
@@ -430,6 +433,11 @@ impl Win32HookFrontend {
 
     pub fn with_config_save_path(mut self, path: PathBuf) -> Self {
         self.config_save_path = Some(path);
+        self
+    }
+
+    pub fn with_update_config(mut self, update_config: UpdateConfig) -> Self {
+        self.update_config = update_config;
         self
     }
 }
@@ -515,11 +523,20 @@ impl InputFrontend for Win32HookFrontend {
         }
 
         let _guard = HookGuard(hook);
+        let save_path = resolve_settings_save_path(self.config_save_path.as_deref());
+        let updater = if self.options.popup_ui_enabled {
+            Some(Win32UpdateService::new(
+                self.update_config.clone(),
+                Some(save_path.clone()),
+            ))
+        } else {
+            None
+        };
         let _tray = if self.options.popup_ui_enabled {
-            let save_path = resolve_settings_save_path(self.config_save_path.as_deref());
             Win32TrayIcon::create(
                 save_path,
                 self.sidecar_state.clone(),
+                updater.clone(),
                 Box::new(|| {
                     HOOK_STATE.with(|cell| {
                         cell.try_borrow()
@@ -550,6 +567,9 @@ impl InputFrontend for Win32HookFrontend {
         } else {
             None
         };
+        if let Some(ref svc) = updater {
+            svc.start_background_checks();
+        }
 
         info!(
             engine = session.engine_name(),
@@ -571,6 +591,9 @@ impl InputFrontend for Win32HookFrontend {
             }
         }
 
+        if let Some(ref svc) = updater {
+            svc.stop();
+        }
         Ok(())
     }
 }

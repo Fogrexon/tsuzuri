@@ -10,9 +10,10 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 
 use tracing::{error, info};
-use tsuzuri_core::{EnterBehavior, PromptFormat, TsuzuriConfig};
+use tsuzuri_core::{EnterBehavior, PromptFormat, TsuzuriConfig, CURRENT_APP_VERSION};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateFontW, DeleteObject, COLOR_BTNFACE, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
@@ -32,6 +33,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::settings_model::{
     save_settings_form, SettingsFormData, RECOMMENDED_MODEL_HINT, REMOTE_PRIVACY_WARNING,
 };
+use crate::updater_win::Win32UpdateService;
 
 const ID_ENDPOINT: i32 = 101;
 const ID_MODEL: i32 = 102;
@@ -46,12 +48,18 @@ const ID_SIDECAR_PORT: i32 = 110;
 const ID_SIDECAR_ARGS: i32 = 111;
 const ID_LEARNING_EN: i32 = 112;
 const ID_ENTER_BEHAVIOR: i32 = 113;
+const ID_UPDATE_AUTO_CHECK: i32 = 114;
+const ID_UPDATE_AUTO_APPLY: i32 = 115;
+const ID_UPDATE_STATUS: i32 = 116;
 const ID_SAVE_BTN: i32 = 201;
 const ID_CANCEL_BTN: i32 = 202;
+const ID_CHECK_UPDATE_BTN: i32 = 203;
+const ID_APPLY_UPDATE_BTN: i32 = 204;
 
 struct SettingsDialogState {
     save_path: PathBuf,
     base_config: TsuzuriConfig,
+    updater: Arc<Win32UpdateService>,
     saved: bool,
     modal_loop: bool,
     font: *mut core::ffi::c_void,
@@ -124,6 +132,8 @@ unsafe fn read_form_from_window(hwnd: HWND) -> SettingsFormData {
         sidecar_extra_args: get_edit_text(hwnd, ID_SIDECAR_ARGS),
         enter_behavior,
         learning_enabled: is_checked(hwnd, ID_LEARNING_EN),
+        update_auto_check: is_checked(hwnd, ID_UPDATE_AUTO_CHECK),
+        update_auto_apply: is_checked(hwnd, ID_UPDATE_AUTO_APPLY),
     }
 }
 
@@ -181,6 +191,33 @@ unsafe extern "system" fn settings_wnd_proc(
                 return 0;
             } else if cmd_id == ID_CANCEL_BTN {
                 DestroyWindow(hwnd);
+                return 0;
+            } else if cmd_id == ID_CHECK_UPDATE_BTN {
+                let updater = DIALOG_STATE.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|st| Arc::clone(&st.updater)))
+                });
+                if let Some(svc) = updater {
+                    let status_ctrl = GetDlgItem(hwnd, ID_UPDATE_STATUS);
+                    if !status_ctrl.is_null() {
+                        let checking_w = to_wide_null(&format!(
+                            "現在: v{CURRENT_APP_VERSION}（更新を確認中...）"
+                        ));
+                        let _ = SetWindowTextW(status_ctrl, checking_w.as_ptr());
+                    }
+                    svc.check_now_interactive(hwnd);
+                }
+                return 0;
+            } else if cmd_id == ID_APPLY_UPDATE_BTN {
+                let updater = DIALOG_STATE.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|st| Arc::clone(&st.updater)))
+                });
+                if let Some(svc) = updater {
+                    svc.apply_available_interactive();
+                }
                 return 0;
             }
         }
@@ -358,7 +395,11 @@ unsafe fn add_combo(
 /// Opens the Settings window. When `run_modal_loop` is `true` (CLI `--settings` mode),
 /// runs its own Win32 message loop until closed. When called from the system tray
 /// (already inside the main message loop), `run_modal_loop` is `false`.
-pub fn open_settings_window(save_path: PathBuf, run_modal_loop: bool) -> bool {
+pub fn open_settings_window(
+    save_path: PathBuf,
+    run_modal_loop: bool,
+    updater: Option<Arc<Win32UpdateService>>,
+) -> bool {
     let already_open = DIALOG_HWND.with(|c| !c.borrow().is_null());
     if already_open {
         return false;
@@ -371,6 +412,10 @@ pub fn open_settings_window(save_path: PathBuf, run_modal_loop: bool) -> bool {
     })
     .unwrap_or_default();
     let form = SettingsFormData::from_config(&base_config);
+    let updater = updater.unwrap_or_else(|| {
+        Win32UpdateService::new(base_config.update.clone(), Some(save_path.clone()))
+    });
+    let update_status_text = updater.status_snapshot().summary_line(CURRENT_APP_VERSION);
 
     unsafe {
         let hinst = GetModuleHandleW(null());
@@ -414,9 +459,9 @@ pub fn open_settings_window(save_path: PathBuf, run_modal_loop: bool) -> bool {
             title.as_ptr(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
             140,
-            100,
+            60,
             640,
-            610,
+            715,
             null_mut(),
             null_mut(),
             hinst,
@@ -539,10 +584,97 @@ pub fn open_settings_window(save_path: PathBuf, run_modal_loop: bool) -> bool {
         y += 32;
 
         add_label(hwnd, hinst, font as _, 16, y, 595, 52, RECOMMENDED_MODEL_HINT);
-        y += 58;
+        y += 56;
+
+        // Section 4: Auto-update
+        add_checkbox(
+            hwnd,
+            hinst,
+            font as _,
+            ID_UPDATE_AUTO_CHECK,
+            16,
+            y,
+            290,
+            22,
+            "自動更新を確認する（起動時・24時間ごと）",
+            form.update_auto_check,
+        );
+        add_checkbox(
+            hwnd,
+            hinst,
+            font as _,
+            ID_UPDATE_AUTO_APPLY,
+            315,
+            y,
+            295,
+            22,
+            "新しい更新を自動で適用する",
+            form.update_auto_apply,
+        );
+        y += 28;
+
+        let status_cls = to_wide_null("STATIC");
+        let status_txt = to_wide_null(&update_status_text);
+        let status_ctrl = CreateWindowExW(
+            0,
+            status_cls.as_ptr(),
+            status_txt.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            16,
+            y + 4,
+            350,
+            24,
+            hwnd,
+            ID_UPDATE_STATUS as isize as _,
+            hinst,
+            null(),
+        );
+        if !status_ctrl.is_null() && !font.is_null() {
+            SendMessageW(status_ctrl, WM_SETFONT, font as WPARAM, 1);
+        }
+
+        let btn_cls = to_wide_null("BUTTON");
+        let check_txt = to_wide_null("更新を確認");
+        let apply_txt = to_wide_null("更新を適用");
+        let b_check = CreateWindowExW(
+            0,
+            btn_cls.as_ptr(),
+            check_txt.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+            375,
+            y,
+            115,
+            26,
+            hwnd,
+            ID_CHECK_UPDATE_BTN as isize as _,
+            hinst,
+            null(),
+        );
+        let b_apply = CreateWindowExW(
+            0,
+            btn_cls.as_ptr(),
+            apply_txt.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+            498,
+            y,
+            112,
+            26,
+            hwnd,
+            ID_APPLY_UPDATE_BTN as isize as _,
+            hinst,
+            null(),
+        );
+        if !font.is_null() {
+            if !b_check.is_null() {
+                SendMessageW(b_check, WM_SETFONT, font as WPARAM, 1);
+            }
+            if !b_apply.is_null() {
+                SendMessageW(b_apply, WM_SETFONT, font as WPARAM, 1);
+            }
+        }
+        y += 38;
 
         // Save / Cancel buttons
-        let btn_cls = to_wide_null("BUTTON");
         let save_txt = to_wide_null("保存");
         let cancel_txt = to_wide_null("キャンセル");
         let b_save = CreateWindowExW(
@@ -586,6 +718,7 @@ pub fn open_settings_window(save_path: PathBuf, run_modal_loop: bool) -> bool {
             *cell.borrow_mut() = Some(SettingsDialogState {
                 save_path,
                 base_config,
+                updater,
                 saved: false,
                 modal_loop: run_modal_loop,
                 font: font as _,
