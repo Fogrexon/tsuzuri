@@ -542,6 +542,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   メモ帳で `nihongo` 構成中のスクリーンショット（`tsf-underline-composing.png`）を拡大し「にほんご」の下に**点線**の下線、
   Space 変換中のスクリーンショット（`tsf-underline-converting.png`）で「日本語」の下に**太い実線**の下線が描画されていることを目視確認した。
   （TSF-20 の自動判定は Category 登録とスクリーンショット保存まで。下線の描画自体は画像で確認。）
+- JIS 配列の原因調査（2026-12-26、入力実装 `5b49437` の共通化後）: ランナーの `00000411` は KBDJPN.DLL を指し、`i8042prt\Parameters` の `LayerDriver JPN` は未設定（空）。OS の `ToUnicodeEx(0x04110411)` は `Shift+2`→`@`、`Shift+OEM_7`→`"` など US 101 配列と同じ値を返す。UK `00000809`（kbduk.dll）に切り替えると `Shift+2`→`"`、`Shift+OEM_7`→`~` となり US と異なる（動的配列追従を実機確認）。`Layout File` を KBD106.DLL に切り替え、`00000411` が未ロードの状態で `LoadKeyboardLayout` すると JIS マップ（`@` `:` `_`）が返り、T-13/TSF-19 が PASS する。プローブが先に KBDJPN をロードすると KBD106 切替が効かないため、試験は切替を先に行う。
   COM プロバイダ照会（`ITfDisplayAttributeProvider::EnumDisplayAttributeInfo` で点線/実線の 2 属性を返すこと）は未実装（入力実装の推奨項目）。
 
 
