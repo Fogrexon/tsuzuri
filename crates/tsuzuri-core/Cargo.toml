@@ -8,6 +8,8 @@ repository.workspace = true
 description = "Platform-independent core IME engine for Tsuzuri (deterministic romaji->hiragana, state machine, pluggable conversion engines)"
 
 [dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

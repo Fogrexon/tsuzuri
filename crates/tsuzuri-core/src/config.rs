@@ -20,6 +20,7 @@ use crate::converter::{
 };
 use crate::learning::{default_learning_dict_path, LearningDictionary};
 use crate::sidecar::SidecarConfig;
+use crate::updater::UpdateConfig;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -104,6 +105,7 @@ pub struct TsuzuriConfig {
     pub input: InputConfig,
     pub learning: LearningConfig,
     pub sidecar: SidecarConfig,
+    pub update: UpdateConfig,
     pub test: TestHookConfig,
 }
 
@@ -408,6 +410,30 @@ impl TsuzuriConfig {
         if let Ok(v) = env::var("TSUZURI_SIDECAR_PORT") {
             if let Ok(parsed) = v.trim().parse::<u16>() {
                 self.sidecar.port = parsed;
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_UPDATE_AUTO_CHECK") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => self.update.auto_check = true,
+                "0" | "false" | "no" | "off" => self.update.auto_check = false,
+                _ => {}
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_UPDATE_AUTO_APPLY") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => self.update.auto_apply = true,
+                "0" | "false" | "no" | "off" => self.update.auto_apply = false,
+                _ => {}
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_UPDATE_MANIFEST_URL") {
+            if let Some(clean) = non_empty(Some(v)) {
+                self.update.manifest_url = Some(clean);
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_UPDATE_PUBLIC_KEY") {
+            if let Some(clean) = non_empty(Some(v)) {
+                self.update.public_key_override = Some(clean);
             }
         }
     }

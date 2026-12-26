@@ -14,6 +14,7 @@ pub mod romaji;
 pub mod romaji_variants;
 pub mod sidecar;
 pub mod state;
+pub mod updater;
 
 pub use config::{
     build_engine, build_learning_dictionary, default_config_path, is_remote_endpoint, ConfigError,
@@ -43,4 +44,13 @@ pub use romaji_variants::{
 };
 pub use state::{
     CompositionView, ImeAction, ImeMode, ImePhase, ImeSession, KeyCode, KeyEvent, Modifiers,
+};
+pub use updater::{
+    evaluate_post_install_health, installer_filename_for, is_newer_version, now_epoch_secs,
+    parse_cli_version_output, parse_public_key_b64, signature_url_for_manifest,
+    verify_ed25519_bytes, verify_installer_file, verify_manifest_and_parse, AvailableUpdate,
+    PlatformArtifact, RollbackDecision, SemVer, UpdateBackup, UpdateCheckOutcome, UpdateClient,
+    UpdateConfig, UpdateError, UpdateManifest, UpdateState, BACKUP_BINARY_NAMES,
+    CURRENT_APP_VERSION, DEFAULT_CHECK_INTERVAL_HOURS, DEFAULT_MANIFEST_URL,
+    EMBEDDED_UPDATE_PUBLIC_KEY_RAW,
 };
