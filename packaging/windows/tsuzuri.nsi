@@ -1,25 +1,23 @@
-﻿; Tsuzuri Windows installer (NSIS 3.x, Unicode, x64 専用)
+; Tsuzuri Windows installer (NSIS 3.x, Unicode, x64 専用)
 ;
 ; 生成物:
 ;   <repo>/dist/Tsuzuri-Setup-<VERSION>.exe
 ;
-; 既定の入力:
-;   <repo>/target/release/tsuzuri-win.exe
-;   <repo>/target/release/tsuzuri_tsf.dll
-;   <repo>/tsuzuri.example.toml
-;   <repo>/README.md
-;   packaging/windows/NOTICES.txt
-;   packaging/windows/README-WINDOWS.md
-;   build-installer.ps1 がこれらを絶対パスの /D 定義で渡す（Windows での相対パス解決の
-;   差異を避けるため）。直接 makensis を呼ぶ場合の既定値は __FILEDIR__ 基準。
+; 同梱物（すべて build-installer.ps1 が絶対パスの /D 定義で渡す）:
+;   tsuzuri-win.exe / tsuzuri_tsf.dll
+;   llama-server.exe と必要な DLL（ggml-*.dll, llama*.dll, mtmd.dll, libomp.dll, ggml-vulkan.dll など）
+;   VC++ ランタイム DLL（msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll）
+;   models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf
+;   NOTICES.txt / MODEL_CARD.md / LICENSE-* / README.md / README-WINDOWS.md / tsuzuri.example.toml
 ;
 ; 設計:
 ;   - マシン単位インストール（$PROGRAMFILES64\Tsuzuri、管理者権限）。
 ;   - TSF TIP の COM in-proc DLL（tsuzuri_tsf.dll）を 64-bit regsvr32 で登録/解除する。
-;   - ユーザー設定・学習辞書は %APPDATA%\tsuzuri に置き、アップグレード/アンインストールで消さない。
-;   - 初回のみ tsuzuri.example.toml を %APPDATA%\tsuzuri\tsuzuri.toml にコピーする。
+;   - 初回のみ、同梱の llama-server.exe とモデルを指す tsuzuri.toml を
+;     %APPDATA%\tsuzuri\ に生成する（既存の設定は上書きしない）。
+;   - ユーザー設定・学習辞書はアップグレード/アンインストールで消さない。
 ;   - スタートメニューのショートカット（インストールしたユーザー）は --config でユーザー設定を指す。
-
+;
 ; 32-bit スタブの Unicode インストーラとしてビルドする（NSIS の amd64 スタブは
 ; 環境によって同梱されていないため）。x64 専用とし、レジストリは SetRegView 64、
 ; 64-bit regsvr32 は Sysnative 経由で呼ぶ。
@@ -59,6 +57,47 @@ RequestExecutionLevel admin
 !endif
 !ifndef README_WINDOWS
   !define README_WINDOWS "${__FILEDIR__}/README-WINDOWS.md"
+!endif
+!ifndef MODEL_CARD
+  !define MODEL_CARD "${__FILEDIR__}/../../docs/MODEL_CARD.md"
+!endif
+!ifndef LLAMA_DIR
+  !define LLAMA_DIR "${__FILEDIR__}/../../target/llama"
+!endif
+!ifndef VCRT_DIR
+  !define VCRT_DIR "${__FILEDIR__}/../../target/vcrt"
+!endif
+!ifndef MODEL_GGUF
+  !define MODEL_GGUF "${__FILEDIR__}/../../target/models/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf"
+!endif
+!ifndef LICENSE_MIT
+  !define LICENSE_MIT "${__FILEDIR__}/../../LICENSE-MIT"
+!endif
+!ifndef LICENSE_APACHE
+  !define LICENSE_APACHE "${__FILEDIR__}/../../LICENSE-APACHE"
+!endif
+!ifndef LICENSE_CCBYSA
+  !define LICENSE_CCBYSA "${__FILEDIR__}/../../licenses/CC-BY-SA-4.0.txt"
+!endif
+!ifndef LICENSE_LLAMA
+  !define LICENSE_LLAMA "${__FILEDIR__}/../../licenses/llama.cpp-MIT.txt"
+!endif
+!ifndef LICENSE_LLVM_OPENMP
+  !define LICENSE_LLVM_OPENMP "${__FILEDIR__}/../../licenses/LLVM-OpenMP-Apache-2.0-with-LLVM-exceptions.txt"
+!endif
+; 同梱モデルの識別情報（build-installer.ps1 が Cargo.toml と同じく固定値で渡す）
+!ifndef MODEL_NAME
+  !define MODEL_NAME "zenz-v3.2-small-tsuzuri-typo"
+!endif
+!ifndef MODEL_FILE
+  !define MODEL_FILE "zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf"
+!endif
+!ifndef MODEL_SHA256
+  !define MODEL_SHA256 "6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04"
+!endif
+; 同梱 llama-server の起動引数（--ctx-size など）。build-installer.ps1 が渡す。
+!ifndef SIDECAR_EXTRA_ARGS
+  !define SIDECAR_EXTRA_ARGS '"--ctx-size", "512", "--metrics", "--no-webui"'
 !endif
 
 Name "Tsuzuri ${VERSION}"
@@ -126,10 +165,40 @@ Section "Tsuzuri (required)" SecMain
   SetOverwrite on
   File "${APP_EXE}"
   File "${TSF_DLL}"
+
+  ; --- 同梱 llama.cpp サイドカー ---
+  File "${LLAMA_DIR}\llama-server.exe"
+  File "${LLAMA_DIR}\llama-server-impl.dll"
+  File "${LLAMA_DIR}\llama-common.dll"
+  File "${LLAMA_DIR}\llama.dll"
+  File "${LLAMA_DIR}\mtmd.dll"
+  File "${LLAMA_DIR}\ggml.dll"
+  File "${LLAMA_DIR}\ggml-base.dll"
+  File "${LLAMA_DIR}\ggml-cpu-*.dll"
+  File "${LLAMA_DIR}\libomp.dll"
+
+  ; --- VC++ ランタイム（同梱物が自己完結するように） ---
+  File "${VCRT_DIR}\*.dll"
+
+  ; --- モデル ---
+  SetOutPath "$INSTDIR\models"
+  ; 同じファイルのアップグレードではコピーを省略する（タイムスタンプ比較）
+  SetOverwrite ifnewer
+  File "${MODEL_GGUF}"
+  SetOutPath "$INSTDIR"
+  SetOverwrite on
+
+  ; --- ドキュメント・ライセンス ---
   File "${EXAMPLE_TOML}"
   File "${NOTICES}"
+  File "${MODEL_CARD}"
   File "${README}"
   File "${README_WINDOWS}"
+  File /oname=LICENSE-MIT.txt "${LICENSE_MIT}"
+  File /oname=LICENSE-APACHE.txt "${LICENSE_APACHE}"
+  File /oname=LICENSE-CC-BY-SA-4.0.txt "${LICENSE_CCBYSA}"
+  File /oname=LICENSE-llama.cpp-MIT.txt "${LICENSE_LLAMA}"
+  File /oname=LICENSE-LLVM-OpenMP.txt "${LICENSE_LLVM_OPENMP}"
 
   DetailPrint "Registering Tsuzuri TSF DLL..."
   ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s "$INSTDIR\tsuzuri_tsf.dll"' $0
@@ -141,11 +210,39 @@ Section "Tsuzuri (required)" SecMain
     Abort
   ${EndIf}
 
-  ; 初回のみユーザー設定の雛形を作る（既存の設定は上書きしない）
+  ; 初回のみ、同梱ローカルサイドカーを指すユーザー設定を生成する（既存の設定は上書きしない）
   CreateDirectory "$APPDATA\tsuzuri"
   ${IfNot} ${FileExists} "$APPDATA\tsuzuri\tsuzuri.toml"
-    CopyFiles /SILENT "$INSTDIR\tsuzuri.example.toml" "$APPDATA\tsuzuri"
-    Rename "$APPDATA\tsuzuri\tsuzuri.example.toml" "$APPDATA\tsuzuri\tsuzuri.toml"
+    DetailPrint "Writing default tsuzuri.toml for the bundled local sidecar..."
+    FileOpen $0 "$APPDATA\tsuzuri\tsuzuri.toml" w
+    IfErrors config_write_failed 0
+    FileWrite $0 "# Tsuzuri configuration generated by the installer (first install).$\r$\n"
+    FileWrite $0 "# Local bundled sidecar: llama-server.exe + the bundled GGUF model.$\r$\n"
+    FileWrite $0 "# Edit this file with the Settings window, or replace it to use a remote endpoint.$\r$\n"
+    FileWrite $0 "$\r$\n"
+    FileWrite $0 "[engine]$\r$\n"
+    FileWrite $0 'model = "${MODEL_NAME}"$\r$\n'
+    FileWrite $0 'prompt_format = "jinen_zenz"$\r$\n'
+    FileWrite $0 'endpoint = "http://127.0.0.1:18080"$\r$\n'
+    FileWrite $0 "timeout_ms = 30000$\r$\n"
+    FileWrite $0 "$\r$\n"
+    FileWrite $0 "[sidecar]$\r$\n"
+    FileWrite $0 "enabled = true$\r$\n"
+    FileWrite $0 "binary_path = '$INSTDIR\llama-server.exe'$\r$\n"
+    FileWrite $0 "model_path = '$INSTDIR\models\${MODEL_FILE}'$\r$\n"
+    FileWrite $0 'model_sha256 = "${MODEL_SHA256}"$\r$\n'
+    FileWrite $0 'host = "127.0.0.1"$\r$\n'
+    FileWrite $0 "port = 18080$\r$\n"
+    FileWrite $0 'extra_args = [${SIDECAR_EXTRA_ARGS}]$\r$\n'
+    FileWrite $0 "startup_timeout_ms = 120000$\r$\n"
+    FileClose $0
+    Goto config_written
+  config_write_failed:
+    IfSilent +2 0
+    MessageBox MB_ICONSTOP|MB_OK "Failed to create $APPDATA\tsuzuri\tsuzuri.toml."
+    SetErrorLevel 1
+    Abort
+  config_written:
   ${EndIf}
 
   ; スタートメニューのショートカット（ユーザー設定を --config で渡す）
@@ -181,10 +278,31 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Tsuzuri.lnk"
   Delete "$INSTDIR\tsuzuri-win.exe"
   Delete "$INSTDIR\tsuzuri_tsf.dll"
+  Delete "$INSTDIR\llama-server.exe"
+  Delete "$INSTDIR\llama-server-impl.dll"
+  Delete "$INSTDIR\llama-common.dll"
+  Delete "$INSTDIR\llama.dll"
+  Delete "$INSTDIR\mtmd.dll"
+  Delete "$INSTDIR\ggml.dll"
+  Delete "$INSTDIR\ggml-base.dll"
+  Delete "$INSTDIR\ggml-cpu-*.dll"
+  Delete "$INSTDIR\ggml-vulkan.dll"
+  Delete "$INSTDIR\libomp.dll"
+  Delete "$INSTDIR\msvcp140*.dll"
+  Delete "$INSTDIR\vcruntime140*.dll"
+  Delete "$INSTDIR\concrt140.dll"
+  Delete "$INSTDIR\models\*.gguf"
+  RMDir "$INSTDIR\models"
   Delete "$INSTDIR\tsuzuri.example.toml"
   Delete "$INSTDIR\NOTICES.txt"
+  Delete "$INSTDIR\MODEL_CARD.md"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\README-WINDOWS.md"
+  Delete "$INSTDIR\LICENSE-MIT.txt"
+  Delete "$INSTDIR\LICENSE-APACHE.txt"
+  Delete "$INSTDIR\LICENSE-CC-BY-SA-4.0.txt"
+  Delete "$INSTDIR\LICENSE-llama.cpp-MIT.txt"
+  Delete "$INSTDIR\LICENSE-LLVM-OpenMP.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 

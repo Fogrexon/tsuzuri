@@ -2,18 +2,25 @@
 
 Tsuzuri の Windows 向け成果物と GitHub Actions CI の手順・設計メモです。
 ユーザー向けの説明は [README-WINDOWS.md](README-WINDOWS.md)、ライセンス表記は
-[NOTICES.txt](NOTICES.txt) にあります。
+[NOTICES.txt](NOTICES.txt)、同梱 llama.cpp の選定は [LLAMA_BUILD.md](LLAMA_BUILD.md) にあります。
 
-## 生成物
+## 生成物（v0.3.0 以降・自己完結インストーラ）
 
 | ファイル | 内容 |
 |---|---|
-| `target/release/tsuzuri-win.exe` | `tsuzuri-win`（Phase 1 低レベルキーボードフック） |
+| `target/release/tsuzuri-win.exe` | `tsuzuri-win`（低レベルキーボードフック＋トレイ＋設定画面） |
 | `target/release/tsuzuri_tsf.dll` | `tsuzuri-tsf`（TSF TIP COM in-proc DLL） |
-| `dist/Tsuzuri-Setup-<version>.exe` | NSIS インストーラ（exe と DLL を同梱） |
+| `dist/Tsuzuri-Setup-<version>.exe` | NSIS インストーラ。exe / TSF DLL / llama.cpp CPU ビルド / モデル / ライセンス類を同梱 |
 | `dist/tsuzuri-win.exe` | リリース添付用の exe |
 | `dist/tsuzuri_tsf.dll` | リリース添付用の DLL |
-| `dist/SHA256SUMS.txt` | 上記ファイルの SHA-256 |
+| `dist/MODEL_CARD.md` / `NOTICES.txt` / `LICENSE-*.txt` | モデル・サードパーティの表記とライセンス全文 |
+| `dist/tsuzuri-zenz-finetune-source-20261225.tar.gz` | モデルの対応ソース（学習・データ生成スクリプト、full 微調整設定、評価結果） |
+| `dist/SHA256SUMS.txt` | 上記すべての SHA-256 |
+
+**Release 資産の方針（v0.3.0 以降）**: モデルはインストーラに同梱し、単体の GGUF は
+Release に添付しない（二重配布を避ける）。v0.2.0 の Release には従来どおり単体の GGUF が
+残っている（T-11 の実モデル試験が参照）。ライセンス・モデルカード・対応ソース tarball は
+引き続き Release に添付する。
 
 ## CI ワークフロー
 
@@ -21,15 +28,22 @@ Tsuzuri の Windows 向け成果物と GitHub Actions CI の手順・設計メ�
 
 | トリガ | 実行内容 |
 |---|---|
-| 任意ブランチの push / pull_request | Linux 単体試験、Windows 単体試験、exe と TSF DLL のビルド、NSIS インストーラのビルドと実機テスト |
-| タグ push `v*` | 上記に加えて、タグが `Cargo.toml` の version と一致することを確認し、private GitHub Release に生成物を添付 |
+| 任意ブランチの push / pull_request | Linux 単体試験、Windows 単体試験、exe と TSF DLL のビルド、llama.cpp CPU ビルドとモデルの取得（SHA-256 検証）、NSIS インストーラのビルドと実機テスト |
+| タグ push `v*` | 上記に加えて、タグが `Cargo.toml` の version と一致すること・インストーラが 100MB を超えること・SHA256SUMS を確認し、private GitHub Release に生成物を添付 |
 | `workflow_dispatch` | 手動実行（Release ジョブはタグ ref のときだけ） |
 
 - 権限は既定 `contents: read`。Release ジョブだけ `contents: write`。
 - 認証は `${{ github.token }}` のみ。Personal token や追加 Secrets は使わない。
 - `concurrency` で同一 ref の重複実行を抑止（タグはキャンセルしない）。
 - 既存の `.github/workflows/keydrop.yml`（`workflow_dispatch` 専用のキー取りこぼし試験）は
-  変更せず、CI からも呼ばない。T-01〜T-08 の Windows 実機入力試験は入力試験の担当。
+  変更せず、CI からも呼ばない。Windows 実機入力試験は入力試験の担当。
+- CI が取得する外部入力（すべて SHA-256 固定）:
+  - llama.cpp b13712 `llama-b13712-bin-win-cpu-x64.zip`
+    SHA-256 `6581956c33d377e206cb29090cbc36266412b47c2e9a20f710739e7f1ab3957a`
+  - モデル `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` を v0.2.0 の private Release から
+    GitHub API（`${{ github.token }}`）で取得。SHA-256
+    `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04`
+- Release 本文は `packaging/windows/RELEASE_NOTES.md` と GitHub の自動生成ノートから作る。
 
 ### ビルドターゲット: `windows-latest` ネイティブ MSVC を採用
 
@@ -37,17 +51,17 @@ Tsuzuri の Windows 向け成果物と GitHub Actions CI の手順・設計メ�
 
 理由:
 1. 単体試験、TSF DLL の `regsvr32` 登録・解除、インストーラの実機テスト（サイレント導入 →
-   ショートカット/登録確認 → 上書きアップグレード → アンインストール）を**同じ Windows
+   同梱物・設定確認 → 上書きアップグレード → アンインストール）を**同じ Windows
    ランナー**で実行できる。Linux クロスビルドではレジストリ・COM 登録・TSF プロファイルを
    確認できない。
 2. MSVC は Windows の Rust 既定ターゲットで、GNU 版のような mingw ランタイム DLL の
-   同梱・配布を考えなくてよい（依存は Windows 標準 DLL のみ）。
+   同梱・配布を考えなくてよい。
 3. Linux 側は単体試験専用にし、Windows 固有コード（`#[cfg(windows)]`）を実際にコンパイル・
    試験できる。
 
 補足: 開発機（Linux）では `x86_64-pc-windows-gnu` へのクロスビルドと NSIS のコンパイルが
-できることを使い捨て Pod で確認済み（下の「検証状況」）。クロスビルドは Linux 上の
-手元チェック用で、CI の配布物は MSVC 版。
+できることを使い捨て Pod で確認済み。クロスビルドは Linux 上の手元チェック用で、
+CI の配布物は MSVC 版。
 
 ### NSIS の入手
 
@@ -58,21 +72,25 @@ NSIS 3.x（Unicode 対応）を使います。導入後は `makensis -VERSION` �
 ## インストーラ設計
 
 スクリプト: [tsuzuri.nsi](tsuzuri.nsi)（NSIS 3.x、Unicode、x64 専用）。
-ビルド: `packaging\windows\build-installer.ps1 -Version <x.y.z>`。
+ビルド: `packaging\windows\build-installer.ps1 -Version <x.y.z> -LlamaDir <llama.cpp 展開先> -ModelGguf <gguf>`。
 実機テスト: `packaging\windows\test-installer.ps1 -SetupPath <Tsuzuri-Setup-x.y.z.exe>`（管理者権限）。
 
 | 項目 | 決定 |
 |---|---|
-| インストール方式 | **マシン単位**（`RequestExecutionLevel admin`、x64 専用）。TSF TIP の COM 登録に管理者権限が必要なため |
+| インストール方式 | **マシン単位**（`RequestExecutionLevel admin`、x64 専用）。TSF TIP の COM 登録と `%ProgramFiles%` への配置に管理者権限が必要なため |
 | プログラム置き場 | `%ProgramFiles%\Tsuzuri` |
+| 同梱物 | `tsuzuri-win.exe`、`tsuzuri_tsf.dll`、`llama-server.exe` と必要な DLL（`llama-*.dll`, `ggml*.dll`, `mtmd.dll`, `libomp.dll`, `ggml-cpu-*.dll`）、VC++ ランタイム DLL、`models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`、`NOTICES.txt`、`MODEL_CARD.md`、`LICENSE-*.txt`、`README*.md`、`tsuzuri.example.toml` |
+| llama.cpp | b13712 公式 Windows **CPU x64** ビルド（理由・実測は [LLAMA_BUILD.md](LLAMA_BUILD.md)）。Vulkan ビルドは GPU なしランナーで Vulkan が使われず CPU と同等だったため採用しない |
+| VC++ ランタイム | `msvcp140.dll` / `vcruntime140.dll` / `vcruntime140_1.dll`（存在すれば `msvcp140_1/2`・`concrt140` も）をビルド環境の `System32` から同梱（Microsoft の再配布条項に従う） |
 | TSF DLL | `tsuzuri_tsf.dll` を同梱し、インストール時に 64-bit `regsvr32.exe /s` で登録。アップグレード時は旧 DLL を `/u /s` で解除 → 上書き → 再登録。アンインストール時も `/u /s` |
-| ユーザー設定 | インストールしたユーザーの `%APPDATA%\tsuzuri\tsuzuri.toml`。初回のみ `tsuzuri.example.toml` から作成。既存は上書きしない |
+| ユーザー設定 | インストールしたユーザーの `%APPDATA%\tsuzuri\tsuzuri.toml`。**初回のみ**、同梱の `llama-server.exe` とモデルの絶対パスを指す設定（`[engine]` model / `prompt_format = "jinen_zenz"` / `endpoint = "http://127.0.0.1:18080"`、`[sidecar]` enabled / binary_path / model_path / model_sha256 / port 18080 / extra_args）を生成する。既存の設定は上書きしない |
 | 学習辞書 | 各ユーザーの `%APPDATA%\tsuzuri\learning.json`（コード側の既定のまま） |
 | スタートメニュー | インストールしたユーザーの `Tsuzuri.lnk`。`--config "%APPDATA%\tsuzuri\tsuzuri.toml"` 付きで起動 |
 | 自動起動 | 行わない（必要ならユーザーがスタートアップへ登録） |
-| アップグレード | 同じ場所へ上書き。`InstallDirRegKey HKLM` で前回の場所を既定にする。設定・学習辞書は保持。実行中の exe と TSF 使用アプリは事前に終了が必要（README に明記） |
-| アンインストール | TSF 登録を解除し、exe/DLL・同梱ファイル・ショートカット・HKLM の登録情報を削除。`%APPDATA%\tsuzuri` は**残す** |
-| ライセンス | インストーラのライセンスページに `NOTICES.txt` を表示し、同ファイルと `README.md` / `README-WINDOWS.md` / `tsuzuri.example.toml` を配置 |
+| アップグレード | 同じ場所へ上書き。`InstallDirRegKey HKLM` で前回の場所を既定にする。モデルは `SetOverwrite ifnewer`（同じタイムスタンプならコピー省略）。設定・学習辞書は保持。実行中の exe / llama-server / TSF 使用アプリは事前に終了が必要（README に明記） |
+| アンインストール | TSF 登録を解除し、同梱物（exe/DLL・llama.cpp・モデル・ドキュメント）・ショートカット・HKLM の登録情報を削除。`%APPDATA%\tsuzuri` は**残す** |
+| ライセンス | インストーラのライセンスページに `NOTICES.txt` を表示し、`NOTICES.txt`・`MODEL_CARD.md`・`LICENSE-MIT.txt`・`LICENSE-APACHE.txt`・`LICENSE-CC-BY-SA-4.0.txt`・`LICENSE-llama.cpp-MIT.txt`・`LICENSE-LLVM-OpenMP.txt` を配置 |
+| 署名 | なし（SmartScreen 警告が出る旨を README / README-WINDOWS に明記） |
 | バージョン | `Cargo.toml` の workspace version を渡す。NSIS の `VIProductVersion` は `x.y.z.0` |
 
 補足:
@@ -81,10 +99,16 @@ NSIS 3.x（Unicode 対応）を使います。導入後は `makensis -VERSION` �
   経由で呼ぶ（`x64.nsh` の `${RunningX64}` で x64 を確認し、非 x64 では中断）。
   これは NSIS の Windows 版で amd64 スタブが同梱されない環境があるため。
 - 登録解除はアップグレード時に必ず一度行うが、旧 DLL が未登録でも失敗は無視して続行する。
-  **新 DLL の登録が失敗した場合はインストールを中止**し、メッセージを出す。
+  **新 DLL の登録が失敗した場合はインストールを中止**し、メッセージを出す（サイレント時は
+  ダイアログを出さず終了コードのみ）。
+- 初回設定の `binary_path` / `model_path` は TOML のリテラル文字列（単一引用符）で書く。
+  インストール先に単一引用符が含まれる場合は手動で設定し直す必要がある。
+- 初回設定は「インストーラを実行した（昇格した）ユーザー」の `%APPDATA%` に書かれる。
+  別の管理者アカウントで昇格した場合、利用するユーザー側で `--settings` から保存し直す
+  （README-WINDOWS に明記）。
 - アンインストールは `uninstall.exe /S` でサイレント実行可能。
-- 他ユーザーはプログラムと TSF 登録を共有するが、設定・学習辞書・ショートカットは
-  インストールしたユーザーのもの。README-WINDOWS.md に手動での設定方法を記載。
+- 他ユーザーはプログラム・TSF 登録・llama.cpp・モデルを共有するが、設定・学習辞書・
+  ショートカットはインストールしたユーザーのもの。
 
 ### TSF / COM 登録
 
@@ -98,43 +122,49 @@ NSIS 3.x（Unicode 対応）を使います。導入後は `makensis -VERSION` �
   `{7D3A6A22-4B8E-4E63-9C4D-1F2E8B5A7302}` が存在すること。
 - 解除: 上記 CLSID / TIP キーが消えること。
 
-TSF の実際の入力動作（T-01〜T-08）は入力試験の担当で、本 CI は登録・解除とアプリの
-ビルド/スモークまでを扱う。
+TSF の実際の入力動作（T-01〜T-09）は入力試験の担当で、本 CI は登録・解除とインストーラの
+実機テストまでを扱う。
 
 ### モデルとライセンス
 
-- モデルの重みは**同梱しない**。コードはエンドポイント URL・モデル名を既定値として持たず、
-  ユーザーが `tsuzuri.toml` / 環境変数で別途起動したエンドポイントを指定する方針。
-- jinen-v2・zenz-v3.2 は **CC BY-SA 4.0**。配布物にはその旨・ライセンス URL・
-  再配布時の表示・継承条件を `NOTICES.txt` に明記し、インストーラのライセンスページにも出す。
-- 最終モデル `zenz-v3.2-small-tsuzuri-typo`（フル微調整 full_c2、GGUF Q8_0、CC BY-SA 4.0）は
-  private Release の資産として別配布する（インストーラには含めない）。出典・変更点・学習データ・
-  評価値・対応するソースは `docs/MODEL_CARD.md` と `NOTICES.txt` に記載し、ライセンス全文
-  `licenses/CC-BY-SA-4.0.txt` と学習スクリプト・full 微調整設定のソース tarball も Release に添付する。
-  private Release の資産は認証なしにダウンロードできない。
+- 最終モデル `zenz-v3.2-small-tsuzuri-typo`（フル微調整 full_c2、GGUF Q8_0、98,973,216 bytes、
+  SHA-256 `6cab4296...8e6b04`、CC BY-SA 4.0）を **v0.3.0 以降のインストーラに同梱**する。
+  モデルの重みをアプリのコードに埋め込むのではなく、ファイルとして同梱し、初回設定で
+  同梱の絶対パスを指定する（コード内にエンドポイント URL・モデル名の既定値は無いまま）。
+- 出典・変更点・学習データ・評価値・対応ソースは `docs/MODEL_CARD.md` と `NOTICES.txt` に記載。
+  ライセンス全文 `licenses/CC-BY-SA-4.0.txt` と学習スクリプトのソース tarball
+  `packaging/models/tsuzuri-zenz-finetune-source-20261225.tar.gz` も Release に添付する。
+- 同梱 llama.cpp は MIT（`licenses/llama.cpp-MIT.txt`）、`libomp.dll` は Apache-2.0 with
+  LLVM Exceptions（`licenses/LLVM-OpenMP-Apache-2.0-with-LLVM-exceptions.txt`）、
+  VC++ ランタイムは Microsoft の再配布条項に従う。`NOTICES.txt` に明記。
 - リポジトリの LICENSE ファイルは `LICENSE-MIT` / `LICENSE-APACHE`（MIT OR Apache-2.0）を
   ルートに配置済み。
-- 将来モデルをバンドルする場合は、モデル本体と CC BY-SA 4.0 の全文・出典（モデル名・作者・
-  取得元・版）を追加し、`NOTICES.txt` と `docs/MODEL_CARD.md` を更新すること。
+- モデル・llama.cpp のバージョンを上げるときは、`build-installer.ps1` の `ModelSha256` /
+  CI の `env` の SHA-256 と tarball を更新し、`LLAMA_BUILD.md` に再計測結果を記録すること。
 
 ## ローカルでの確認（Windows、管理者権限）
 
 ```powershell
 cargo test --workspace --locked
 cargo build --release --locked -p tsuzuri-win -p tsuzuri-tsf
-.\target\release\tsuzuri-win.exe --help
-.\packaging\windows\build-installer.ps1 -Version 0.2.0
-.\packaging\windows\test-installer.ps1 -SetupPath .\dist\Tsuzuri-Setup-0.2.0.exe
+# llama.cpp b13712 CPU zip とモデル GGUF を用意してから:
+.\packaging\windows\build-installer.ps1 -Version 0.3.0 `
+  -LlamaDir <展開した llama-b13712-bin-win-cpu-x64 のディレクトリ> `
+  -ModelGguf <zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf>
+.\packaging\windows\test-installer.ps1 -SetupPath .\dist\Tsuzuri-Setup-0.3.0.exe
 ```
 
 ## 検証状況
 
 | 項目 | 状態 |
 |---|---|
-| Linux 単体試験（`cargo test --workspace --locked`） | 実施・成功（使い捨て Pod） |
-| Windows 向けクロスビルド（exe + TSF DLL、`x86_64-pc-windows-gnu`） | 実施・成功（使い捨て Pod） |
-| NSIS スクリプトのコンパイル（Linux 版 makensis 3.11、64-bit target） | 実施・成功（使い捨て Pod） |
+| Linux 単体試験（`cargo test --workspace --locked`） | CI で実施（`ubuntu-latest`） |
 | Windows 実機での単体試験 | CI で実施（`windows-latest`） |
 | TSF DLL の `regsvr32` 登録/解除 | CI で実施（`windows-latest`） |
-| インストーラの実機テスト（install/upgrade/uninstall） | CI で実施（`windows-latest`） |
-| T-01〜T-08 の Windows 実機入力試験 | 入力試験担当。未実施（`docs/TESTS.md`） |
+| インストーラの実機テスト（同梱物・初回設定・upgrade・uninstall） | CI で実施（`windows-latest`） |
+| llama.cpp b13712 CPU/Vulkan の速度・変換実測 | 実施（`windows-latest`、run 51913535085 / 51914127968）。詳細は [LLAMA_BUILD.md](LLAMA_BUILD.md) |
+| 30 字 p95 ≤300ms（GPU なしランナー） | **未達**（最良 383.9ms、p50 281.4ms） |
+| GPU 実機での Vulkan / CPU 速度 | 未計測 |
+| T-11 のアプリ E2E（CPU ビルド） | 実施（PASS 12 / FAIL 0 / SKIP 4、TSF パートは未指定のため SKIP） |
+| 同梱インストーラでの T-11（設定なしで変換） | 入力試験が更新予定（W1191 でインストーラ情報を連携） |
+| T-01〜T-09 の Windows 実機入力試験 | 入力試験担当。`docs/TESTS.md` |

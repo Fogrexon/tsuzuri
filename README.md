@@ -92,7 +92,7 @@ Tsuzuri のコード内には **既定のエンドポイント URL・既定の�
 - 推奨既定モデル例: `zenz-v3.2-small-tsuzuri-typo`（Q8_0 GGUF、`98,973,216 B`、SHA-256: `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04`）
 - フォールバック候補例: `jinen-v2-small`（Q8_0 GGUF）
 
-> **自動ダウンロード URL の制約**: GitHub private Release の資産 URL は認証なしでダウンロードできないため、`model_download_url` はユーザー設定のままとしています。自動ダウンロードを使う場合は認証不要の配置先 URL を設定するか、事前に GGUF を手元へ配置して `model_path` を指定してください。
+> **モデルの入手と自動ダウンロードの制約**: v0.3.0 以降の Windows インストーラは、モデル（`zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）と `llama-server.exe` を同梱し、初回インストール時にそれらを指す設定を自動生成するため、通常は手動設定もダウンロードも不要です。自分で設定する場合、GitHub private Release の単体資産 URL は認証なしでダウンロードできないため、`model_download_url` には認証不要の配置先 URL を設定するか、事前に GGUF を手元へ配置して `model_path` を指定してください（認証ヘッダーを付与する機能はありません）。
 
 ```toml
 [engine]
@@ -200,10 +200,39 @@ regsvr32 target\release\tsuzuri_tsf.dll
 regsvr32 /u target\release\tsuzuri_tsf.dll
 ```
 
+## Windows インストーラ（v0.3.0 以降・自己完結）
+
+`Fogrexon/tsuzuri` の private Release に添付する `Tsuzuri-Setup-<version>.exe` を実行します
+（管理者権限が必要です。TSF TIP の COM 登録と `%ProgramFiles%` への配置のため）。
+
+- 同梱物: `tsuzuri-win.exe`、`tsuzuri_tsf.dll`、`llama-server.exe`（llama.cpp b13712 CPU ビルド）と
+  必要な DLL、VC++ ランタイム DLL、モデル `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`、NOTICES /
+  MODEL_CARD / LICENSE 類 / README / `tsuzuri.example.toml`。
+- インストール先: `%ProgramFiles%\Tsuzuri`（モデルは `models\`）。
+- 初回インストール時に、同梱の `llama-server.exe` とモデルの絶対パスを指す
+  `%APPDATA%\tsuzuri\tsuzuri.toml` を生成します（`[sidecar] enabled = true`、
+  `prompt_format = "jinen_zenz"`、`endpoint = "http://127.0.0.1:18080"`、`port = 18080`）。
+  **既存の設定ファイルがある場合は上書きしません。**
+- 同梱の `llama-server.exe` は `tsuzuri-win.exe` がサイドカーとして起動・監視します。
+  リモートのエンドポイントを使う場合は設定画面で変更してください。
+- アップグレードは同じ場所へ上書きし、設定・学習辞書を保持します。実行中の `tsuzuri-win.exe` と
+  TSF を使っているアプリは終了してから実行してください。
+- アンインストールは同梱物（モデル・llama.cpp を含む）と TSF 登録を削除し、
+  `%APPDATA%\tsuzuri`（設定・学習辞書）は残します。
+- **SmartScreen 警告**: インストーラと実行ファイルにはコード署名がないため、ダウンロード直後の
+  実行時に「Windows によって PC が保護されました」という SmartScreen 警告が出ることがあります。
+  「詳細情報」→「実行」で続行できます。署名は今後の課題です。
+- インストーラはモデルを同梱するため 100MB を超えます。Release 資産には単体の GGUF を
+  添付しません（ソース tarball とライセンス類は添付します）。
+- 同梱する llama.cpp ビルドの選定理由・実測値は
+  [packaging/windows/LLAMA_BUILD.md](packaging/windows/LLAMA_BUILD.md) を参照してください。
+
 ## 微調整モデル（フル微調整・タイポ修復）
 
-入力調査が作成・確定したタイポ修復用の派生モデルを、private Release の資産として別途配布しています
-（インストーラには同梱しません）。総指揮決定により、本モデルを Tsuzuri の既定（推奨）モデルとします
+入力調査が作成・確定したタイポ修復用の派生モデルです。**v0.3.0 以降の Windows インストーラに同梱**して
+配布します（インストール先の `models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）。v0.2.0 以前の Release では
+単体資産として別添付していました（v0.3.0 以降の Release に単体の GGUF は添付しません）。
+総指揮決定により、本モデルを Tsuzuri の既定（推奨）モデルとします
 （`jinen-v2-small` はフォールバック候補。コード自体はモデル名を固定しません）。
 
 - 名前: `zenz-v3.2-small-tsuzuri-typo`（構成 `full_c2` = フル微調整）
@@ -226,12 +255,11 @@ regsvr32 /u target\release\tsuzuri_tsf.dll
   Tsuzuri 本体の MIT/Apache-2.0 は適用されません）。
 - 対応するソース: 学習・データ生成スクリプトと full 微調整設定のスナップショットを Release 資産
   `tsuzuri-zenz-finetune-source-20261225.tar.gz` に同梱。
-- **private Release のダウンロード制約**: 資産のダウンロードには GitHub の認証（ログインまたは
-  リポジトリの読取権限）が必要。サイドカーの自動ダウンロード URL は `model_download_url` /
-  `TSUZURI_SIDECAR_MODEL_URL` で設定できるが、認証ヘッダーを付与する機能はないため、
-  private Release の資産 URL をそのまま設定しても取得できない。認証付きで手動取得して
-  `model_path` に置くか、承認を得て到達可能な場所にホスティングする
-  （外部公開・ホスティングは総指揮/ユーザーの承認が必要）。
+- **配布方法とダウンロード制約**: v0.3.0 以降のインストーラに同梱するため、インストーラを入手すれば
+  認証なしでモデルが入る。private Release の単体資産（v0.2.0 以前）は認証なしでダウンロードできない。
+  サイドカーの自動ダウンロード URL は `model_download_url` / `TSUZURI_SIDECAR_MODEL_URL` で
+  設定できるが、認証ヘッダーを付与する機能はないため、private Release の資産 URL をそのまま
+  設定しても取得できない。公開ホスティングは総指揮/ユーザーの承認が必要。
 
 出典・変更点・データクレジット・評価値・対応するソース（学習スクリプト）の詳細は
 [docs/MODEL_CARD.md](docs/MODEL_CARD.md) と [packaging/windows/NOTICES.txt](packaging/windows/NOTICES.txt)
@@ -242,9 +270,14 @@ regsvr32 /u target\release\tsuzuri_tsf.dll
 - **Tsuzuri のソースコード**: MIT OR Apache-2.0（`Cargo.toml` の宣言に合わせ、
   [LICENSE-MIT](LICENSE-MIT) と [LICENSE-APACHE](LICENSE-APACHE) を配置）。
 - **モデル重み**: jinen-v2・zenz-v3.2（および本リポジトリの微調整モデル）は **CC BY-SA 4.0**。
-  モデルの利用・再配布時は表示・ShareAlike の条件に従ってください。インストーラには
-  モデルを同梱しておらず、[packaging/windows/NOTICES.txt](packaging/windows/NOTICES.txt) と
-  [docs/MODEL_CARD.md](docs/MODEL_CARD.md) に出典と条件を記載しています。
+  モデルの利用・再配布時は表示・ShareAlike の条件に従ってください。インストーラには微調整モデルを
+  同梱し、[packaging/windows/NOTICES.txt](packaging/windows/NOTICES.txt)、
+  [docs/MODEL_CARD.md](docs/MODEL_CARD.md)、`licenses/CC-BY-SA-4.0.txt` を配置しています。
+- **同梱 llama.cpp / ランタイム**: `llama-server.exe`（llama.cpp b13712、MIT、`licenses/llama.cpp-MIT.txt`）、
+  `libomp.dll`（LLVM OpenMP、Apache-2.0 with LLVM Exceptions、
+  `licenses/LLVM-OpenMP-Apache-2.0-with-LLVM-exceptions.txt`）、Microsoft VC++ ランタイム DLL
+  （`msvcp140.dll` / `vcruntime140.dll` / `vcruntime140_1.dll`、Microsoft の再配布条項に従う）。
+  詳細は `packaging/windows/NOTICES.txt` を参照してください。
 - Rust 依存クレートのライセンスは `Cargo.lock` の各バージョンを参照してください。
 
 ## 自動更新（未実装・将来課題）

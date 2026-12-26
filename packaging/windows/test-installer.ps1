@@ -18,7 +18,9 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$SetupPath
+    [Parameter(Mandatory = $true)][string]$SetupPath,
+    [string]$ModelSha256 = "6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04",
+    [string]$ModelFileName = "zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf"
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,6 +40,9 @@ $config = Join-Path $dataDir "tsuzuri.toml"
 $learning = Join-Path $dataDir "learning.json"
 $uninstallKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri"
 $startMenuLnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Tsuzuri.lnk"
+$llamaServer = Join-Path $installDir "llama-server.exe"
+$modelsDir = Join-Path $installDir "models"
+$modelFile = Join-Path $modelsDir $ModelFileName
 
 $clsid = "{7D3A6A21-4B8E-4E63-9C4D-1F2E8B5A7301}"
 $profileGuid = "{7D3A6A22-4B8E-4E63-9C4D-1F2E8B5A7302}"
@@ -101,11 +106,55 @@ try {
     # 2) TSF COM DLL is registered (CLSID / InprocServer32 / TSF language profile)
     Assert-TsfRegistered
 
-    # 3) Initial user config is created from tsuzuri.example.toml
+    # 2b) Bundled sidecar (llama.cpp + model) and license/doc files are installed
+    foreach ($f in @(
+            "llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll",
+            "mtmd.dll", "ggml.dll", "ggml-base.dll", "libomp.dll",
+            "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+            "NOTICES.txt", "MODEL_CARD.md", "LICENSE-MIT.txt", "LICENSE-APACHE.txt",
+            "LICENSE-CC-BY-SA-4.0.txt", "LICENSE-llama.cpp-MIT.txt", "LICENSE-LLVM-OpenMP.txt",
+            "tsuzuri.example.toml", "README.md", "README-WINDOWS.md"
+        )) {
+        $fp = Join-Path $installDir $f
+        if (-not (Test-Path $fp -PathType Leaf)) { throw "Bundled file missing after install: $fp" }
+    }
+    if (-not (Get-ChildItem -LiteralPath $installDir -Filter "ggml-cpu-*.dll" | Select-Object -First 1)) {
+        throw "ggml-cpu-*.dll missing after install"
+    }
+    if (-not (Test-Path $modelFile -PathType Leaf)) { throw "Bundled model missing: $modelFile" }
+    $installedModelSize = (Get-Item -LiteralPath $modelFile).Length
+    if ($installedModelSize -ne 98973216) { throw "Bundled model size unexpected: $installedModelSize" }
+    $installedModelSha = (Get-FileHash -LiteralPath $modelFile -Algorithm SHA256).Hash.ToLower()
+    if ($installedModelSha -ne $ModelSha256.ToLower()) { throw "Bundled model SHA-256 mismatch: $installedModelSha" }
+    Write-Host "bundled sidecar installed: llama-server.exe + model ($installedModelSize bytes, sha256 OK)"
+
+    # 2c) The bundled llama-server.exe loads its DLLs (--version exits 0)
+    $verOut = & $llamaServer --version 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "Bundled llama-server.exe --version exited with $LASTEXITCODE`n$verOut" }
+    if ($verOut -notmatch "version") { throw "Bundled llama-server.exe --version output unexpected: $verOut" }
+    Write-Host "llama-server --version: $($verOut.Trim())"
+
+    # 3) Initial user config is generated and points at the bundled sidecar (not the example)
     if (-not (Test-Path $config)) { throw "Default config was not created: $config" }
     $example = Get-Content (Join-Path $installDir "tsuzuri.example.toml") -Raw
     $actual = Get-Content $config -Raw
-    if ($example -ne $actual) { throw "Default config does not match tsuzuri.example.toml" }
+    if ($example -eq $actual) { throw "Default config is still a copy of tsuzuri.example.toml" }
+    if ($actual -notmatch '(?m)^\[engine\]') { throw "Default config has no [engine] section" }
+    if ($actual -notmatch '(?m)^\[sidecar\]') { throw "Default config has no [sidecar] section" }
+    if ($actual -notmatch 'model = "zenz-v3\.2-small-tsuzuri-typo"') { throw "Default config model is wrong" }
+    if ($actual -notmatch 'prompt_format = "jinen_zenz"') { throw "Default config prompt_format is wrong" }
+    if ($actual -notmatch 'enabled = true') { throw "Default config does not enable the sidecar" }
+    if ($actual -notmatch ('binary_path = ' + [regex]::Escape("'" + $llamaServer + "'"))) {
+        throw "Default config binary_path does not point at the bundled llama-server.exe"
+    }
+    if ($actual -notmatch ('model_path = ' + [regex]::Escape("'" + $modelFile + "'"))) {
+        throw "Default config model_path does not point at the bundled model"
+    }
+    if ($actual -notmatch ('model_sha256 = "' + $ModelSha256.ToLower() + '"')) {
+        throw "Default config model_sha256 is wrong"
+    }
+    if ($actual -notmatch 'port = 18080') { throw "Default config port is wrong" }
+    Write-Host "default config generated for the bundled sidecar"
 
     # 4) Start Menu shortcut points at the exe with --config <user config>
     if (-not (Test-Path $startMenuLnk)) { throw "Start Menu shortcut missing: $startMenuLnk" }
@@ -133,17 +182,20 @@ try {
     if ((Get-Content $learning -Raw) -ne $userLearning) { throw "Upgrade overwrote learning.json" }
     Assert-TsfRegistered
 
-    # 7) Uninstall removes the program and TSF registration but keeps user data
+    # 7) Uninstall removes the program (incl. bundled sidecar/model) and TSF registration but keeps user data
     Invoke-Uninstall
     if (Test-Path $exe) { throw "Exe still present after uninstall" }
     if (Test-Path $dll) { throw "TSF DLL still present after uninstall" }
+    if (Test-Path $llamaServer) { throw "llama-server.exe still present after uninstall" }
+    if (Test-Path $modelFile) { throw "Bundled model still present after uninstall" }
+    if (Test-Path $modelsDir) { throw "models directory still present after uninstall" }
     if (Test-Path $uninstallKey) { throw "Uninstall registry key still present after uninstall" }
     if (Test-Path $startMenuLnk) { throw "Start Menu shortcut still present after uninstall" }
     Assert-TsfUnregistered
     if ((Get-Content $config -Raw) -ne $userConfig) { throw "Uninstall removed user config" }
     if ((Get-Content $learning -Raw) -ne $userLearning) { throw "Uninstall removed learning.json" }
 
-    Write-Host "INSTALLER TEST OK: silent install, TSF registration, shortcut, upgrade preservation, uninstall (TSF unregistered; user data kept)"
+    Write-Host "INSTALLER TEST OK: silent install with bundled sidecar/model, default config generation, TSF registration, shortcut, upgrade preservation, uninstall (bundled files removed; TSF unregistered; user data kept)"
 }
 finally {
     # Leave the runner clean

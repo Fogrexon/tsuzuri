@@ -4,41 +4,50 @@ Tsuzuri - Third-Party Notices and License Information
 Tsuzuri itself
 --------------
 Tsuzuri is licensed under MIT OR Apache-2.0 (see LICENSE-MIT and
-LICENSE-APACHE in the repository). This installer does not include the
-Tsuzuri source code.
+LICENSE-APACHE in the repository and LICENSE-MIT.txt / LICENSE-APACHE.txt
+in the install directory). This installer does not include the Tsuzuri
+source code.
 
-Language models are NOT bundled
--------------------------------
-This installer does NOT include any kanji conversion model weights.
-Tsuzuri connects to an OpenAI-compatible endpoint that the user supplies
-(for example a local llama.cpp / llama-server started separately) and
-uses a model name given in:
-    %APPDATA%\tsuzuri\tsuzuri.toml
-(or via the TSUZURI_ENDPOINT / TSUZURI_MODEL environment variables).
+Bundled components in this installer (v0.3.0 and later)
+-------------------------------------------------------
+1. llama.cpp (b13712), Windows CPU x64 official build
+   - Files: llama-server.exe, llama-server-impl.dll, llama-common.dll,
+     llama.dll, mtmd.dll, ggml.dll, ggml-base.dll, ggml-cpu-*.dll,
+     libomp.dll
+   - Source: https://github.com/ggml-org/llama.cpp (tag b13712)
+   - Release: https://github.com/ggml-org/llama.cpp/releases/tag/b13712
+     asset llama-b13712-bin-win-cpu-x64.zip
+   - License: MIT (Copyright (c) 2023-2026 The ggml authors).
+     Full text: LICENSE-llama.cpp-MIT.txt in the install directory and
+     licenses/llama.cpp-MIT.txt in the repository.
+   - The files are redistributed unmodified from the official build.
 
-Models known to work with the jinen_zenz prompt format include
-jinen-v2 (by togatogah) and zenz-v3.2 (by Miwa-Keita). Those model
-weights are distributed under Creative Commons Attribution-ShareAlike
-4.0 International (CC BY-SA 4.0):
-    https://creativecommons.org/licenses/by-sa/4.0/
+2. LLVM OpenMP runtime (libomp.dll)
+   - License: Apache License v2.0 with LLVM Exceptions.
+     Full text: LICENSE-LLVM-OpenMP.txt in the install directory.
+   - Redistributed unmodified as shipped in the llama.cpp official build.
 
-If you download, bundle, or redistribute those model weights, you must
-comply with CC BY-SA 4.0: give appropriate credit (model name, author,
-source, and license link), indicate if changes were made, and
-distribute your contributions under the same license. The Tsuzuri
-MIT/Apache-2.0 license does NOT apply to those model weights.
+3. Microsoft Visual C++ runtime DLLs
+   - Files: msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll (and
+     msvcp140_1.dll / msvcp140_2.dll / concrt140.dll when present)
+   - Copyright (c) Microsoft Corporation. Redistributed unmodified under
+     the Microsoft Visual Studio license terms for redistributable
+     runtime files. No source code is provided for these files.
 
-Fine-tuned model (distributed separately, NOT in this installer)
-----------------------------------------------------------------
+Bundled fine-tuned model (v0.3.0 and later)
+-------------------------------------------
 Status:  Final adopted model (full_c2); chosen as Tsuzuri's default
          recommendation by the project lead (jinen-v2-small remains a
          fallback candidate).
 Name:    zenz-v3.2-small-tsuzuri-typo
-Asset:   zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf
+File:    models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf (bundled in this
+         installer under the install directory)
 Format:  GGUF Q8_0 for llama.cpp (98,973,216 bytes)
 SHA-256: 6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04
-Where:   attached to the private GitHub Release for this repository
-         (Fogrexon/tsuzuri); it is not included in this installer.
+Where:   bundled in this installer; the same model was also attached as a
+         standalone asset to the v0.2.0 private GitHub Release. From
+         v0.3.0 onward the installer is the single distribution (no
+         standalone GGUF asset is attached to v0.3.0+ releases).
          Private Release assets require authentication to download.
 
 Base model: zenz-v3.2-small by Keita Miwa (Miwa-Keita)
@@ -56,7 +65,7 @@ Changes: This is a derivative model, not the original zenz-v3.2-small.
     Trained on synthetic typo-repair pairs from the dataset below.
     Evaluation (held-out 200 sentences): clean CER 1.32%, typo1 5.37%,
     typo2 10.87%, typo10 26.14%; p95 30 chars clean 18.9ms / typo1 20.4ms.
-    See docs/MODEL_CARD.md for details.
+    See MODEL_CARD.md in the install directory for details.
 
 Training data: zenz-v2.5-dataset by Keita Miwa (Miwa-Keita)
     https://huggingface.co/datasets/Miwa-Keita/zenz-v2.5-dataset
@@ -64,24 +73,36 @@ Training data: zenz-v2.5-dataset by Keita Miwa (Miwa-Keita)
       archive 2024-02).
     - train_llm-jp-corpus-v3.jsonl: ODC-BY 1.0 and Common Crawl terms
       of use (as stated in the dataset README).
-    The dataset itself is not redistributed here; only model weights
-    and training scripts are provided.
+    The dataset itself is not redistributed; only model weights and
+    training scripts are provided.
 
 License of this derivative: CC BY-SA 4.0
     https://creativecommons.org/licenses/by-sa/4.0/
-    Full legal text: licenses/CC-BY-SA-4.0.txt (also attached to the
-    private Release).
+    Full legal text: LICENSE-CC-BY-SA-4.0.txt in the install directory
+    (also attached to the private Release).
     ShareAlike: if you redistribute or modify this derivative model, you
     must credit the base model and its author, state the changes, and
     license your contributions under CC BY-SA 4.0.
     The Tsuzuri MIT/Apache-2.0 license does NOT apply to this model.
 
 Corresponding source: training scripts, data-generation description,
-    and full fine-tuning settings are included in docs/MODEL_CARD.md and
-    the release asset tsuzuri-zenz-finetune-source-20261225.tar.gz.
+    and full fine-tuning settings are included in MODEL_CARD.md and the
+    release asset tsuzuri-zenz-finetune-source-20261225.tar.gz.
 
-The model files are obtained by the user, not by this installer, and
-are not authored or warranted by the Tsuzuri project.
+The model is not authored or warranted by the Tsuzuri project.
+
+Other models (not bundled)
+--------------------------
+Models known to work with the jinen_zenz prompt format include
+jinen-v2 (by togatogah) and zenz-v3.2 (by Miwa-Keita). Those model
+weights are distributed under Creative Commons Attribution-ShareAlike
+4.0 International (CC BY-SA 4.0):
+    https://creativecommons.org/licenses/by-sa/4.0/
+If you download, bundle, or redistribute those model weights, you must
+comply with CC BY-SA 4.0: give appropriate credit (model name, author,
+source, and license link), indicate if changes were made, and
+distribute your contributions under the same license. The Tsuzuri
+MIT/Apache-2.0 license does NOT apply to those model weights.
 
 Rust dependencies
 -----------------

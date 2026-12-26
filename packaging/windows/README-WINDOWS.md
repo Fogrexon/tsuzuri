@@ -3,23 +3,29 @@
 このファイルはインストーラが配置する配布物向けの説明です。開発・ビルド手順は
 `packaging/windows/README.md`（リポジトリ内）を参照してください。
 
-対象: Windows 11 x64。インストールには**管理者権限**が必要です（TSF TIP の COM 登録を
-マシン単位で行うため）。
+対象: Windows 11 x64。インストールには**管理者権限**が必要です（TSF TIP の COM 登録と
+`%ProgramFiles%` への配置のため）。
 
-## インストール先
+## SmartScreen の警告について
+
+このインストーラと実行ファイルには**コード署名がありません**。ダウンロード直後に実行すると
+「Windows によって PC が保護されました」という SmartScreen の警告が表示されることがあります。
+内容を確認のうえ「詳細情報」→「実行」で続行してください。署名は今後の課題です。
+
+## インストールされるもの
 
 | 種類 | 場所 |
 |---|---|
-| プログラム | `%ProgramFiles%\Tsuzuri` |
 | 常駐フック | `%ProgramFiles%\Tsuzuri\tsuzuri-win.exe` |
 | TSF TIP DLL | `%ProgramFiles%\Tsuzuri\tsuzuri_tsf.dll` |
+| llama.cpp サイドカー | `%ProgramFiles%\Tsuzuri\llama-server.exe` と必要な DLL（ggml / llama / mtmd / libomp / VC++ ランタイム） |
+| モデル | `%ProgramFiles%\Tsuzuri\models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` |
 | ユーザー設定 | `%APPDATA%\tsuzuri\tsuzuri.toml` |
 | 学習辞書 | `%APPDATA%\tsuzuri\learning.json` |
+| ドキュメント・ライセンス | `%ProgramFiles%\Tsuzuri\NOTICES.txt`、`MODEL_CARD.md`、`LICENSE-*.txt`、`README*.md` |
 
-- プログラムと TSF 登録はマシン単位、ユーザー設定・学習辞書・ショートカットは
-  インストールを実行したユーザー単位です。
-- 初回インストール時、`tsuzuri.example.toml` をコピーして
-  `%APPDATA%\tsuzuri\tsuzuri.toml` を作ります。既に設定ファイルがある場合は上書きしません。
+- プログラム・TSF 登録・llama.cpp・モデルはマシン単位、ユーザー設定・学習辞書・
+  スタートメニューのショートカットはインストールを実行したユーザー単位です。
 - スタートメニューに `Tsuzuri` ショートカットを作成します。このショートカットは
   `--config "%APPDATA%\tsuzuri\tsuzuri.toml"` 付きで起動します。
 - インストール時に 64-bit `regsvr32 /s` で `tsuzuri_tsf.dll` を登録します
@@ -27,44 +33,81 @@
 - 自動起動（スタートアップ登録）は行いません。必要な場合はショートカットを
   `shell:startup` に置くか、タスク スケジューラに登録してください。
 - 別の Windows ユーザーも使う場合は、そのユーザーの `%APPDATA%\tsuzuri\tsuzuri.toml` を
-  `tsuzuri.example.toml` から用意し、`tsuzuri-win.exe --config <path>` で起動してください
-  （プログラムと TSF 登録は既にマシンに入っています）。
+  用意してください（`tsuzuri-win.exe --settings` で保存するか、`tsuzuri.example.toml` を
+  コピーして同梱パスを設定）。プログラム・TSF 登録・モデルは共有されます。
+
+## 初回の設定（自動生成）
+
+初回インストール時、`%APPDATA%\tsuzuri\tsuzuri.toml` が無ければ、同梱のローカル
+サイドカーを使う設定を自動で作成します（既存の設定ファイルがある場合は上書きしません）。
+
+```toml
+[engine]
+model = "zenz-v3.2-small-tsuzuri-typo"
+prompt_format = "jinen_zenz"
+endpoint = "http://127.0.0.1:18080"
+timeout_ms = 30000
+
+[sidecar]
+enabled = true
+binary_path = '<インストール先>\llama-server.exe'
+model_path = '<インストール先>\models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf'
+model_sha256 = "6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04"
+host = "127.0.0.1"
+port = 18080
+extra_args = ["--ctx-size", "512", "--metrics", "--no-webui", "-t", "4"]
+startup_timeout_ms = 120000
+```
+
+- `tsuzuri-win.exe` を起動すると、同梱の `llama-server.exe` がモデルを読み込んで
+  `127.0.0.1:18080` で待ち受けます。設定なしで `nihongo` →「日本語」などの変換ができます。
+- モデルはインストーラに同梱されているため、別途ダウンロードする必要はありません。
+- リモートの OpenAI 互換エンドポイントを使う場合は、設定画面（トレイアイコン →
+  設定、または `tsuzuri-win.exe --settings`）で endpoint / model を変更してください。
+- ポート 18080 が他のアプリに使われている場合は、設定画面で別ポートに変更してください。
+- 管理者権限で昇格したユーザーと、実際に使うユーザーが異なる場合、初回設定は
+  昇格したユーザーの `%APPDATA%` に作成されます。その場合は利用するユーザーで
+  `tsuzuri-win.exe --settings` を実行して保存し直してください。
 
 ## モデルについて
 
-モデルの重みは**同梱していません**。`tsuzuri.toml` の `endpoint` / `model` を設定するか、
-環境変数 `TSUZURI_ENDPOINT` / `TSUZURI_MODEL` を設定して、別途起動した
-OpenAI 互換エンドポイント（例: `llama-server`）に接続してください。
-未設定の場合はオフラインの `FixedDummy` エンジンで動作します。
-
-jinen-v2・zenz-v3.2 を利用・再配布する場合は CC BY-SA 4.0 の表示・継承条件に
-従ってください。詳細は同梱の `NOTICES.txt` を参照してください。
-
-Tsuzuri 用にフル微調整した最終モデル `zenz-v3.2-small-tsuzuri-typo`
-（`zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`、98,973,216 bytes、
-SHA-256 `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04`、CC BY-SA 4.0）も
-private Release の資産として別途配布しています（このインストーラには含まれません）。
+同梱モデルは `zenz-v3.2-small-tsuzuri-typo`（フル微調整 `full_c2`、GGUF Q8_0）です。
 ベースは Keita Miwa 氏の zenz-v3.2-small（CC BY-SA 4.0）で、全パラメータのフル微調整と
-GGUF Q8_0 化を行った派生モデルです（タイポ修復、既定の推奨モデル）。
-private Release の資産ダウンロードには GitHub の認証が必要です。利用・再配布時は
-CC BY-SA 4.0 の表示・ShareAlike 条件に従ってください。出典・変更点・学習データ・
-評価値・対応するソースは `NOTICES.txt` とリポジトリの `docs/MODEL_CARD.md` を参照してください。
+GGUF Q8_0 化を行った派生モデルです（ローマ字タイポ修復）。本派生モデルも **CC BY-SA 4.0**
+で提供されます。利用・再配布時はクレジット・変更の明示・ShareAlike の条件に従ってください。
+出典・変更点・学習データ・評価値・対応するソースは同梱の `NOTICES.txt`・`MODEL_CARD.md`・
+`LICENSE-CC-BY-SA-4.0.txt` を参照してください。
+
+同梱の `llama-server.exe` は llama.cpp **b13712**（MIT、`LICENSE-llama.cpp-MIT.txt`）の
+公式 Windows CPU x64 ビルドです。`libomp.dll`（LLVM OpenMP、Apache-2.0 with LLVM Exceptions、
+`LICENSE-LLVM-OpenMP.txt`）と Microsoft VC++ ランタイム DLL（`msvcp140.dll` /
+`vcruntime140.dll` / `vcruntime140_1.dll`）も同梱します。詳細は `NOTICES.txt` を参照してください。
+
+## 動作の目安（CPU ランナーの実測）
+
+GPU のない GitHub Actions `windows-latest`（4 vCPU）での実測です。GPU のある実機ではより速く
+なる想定ですが、実機での GPU 計測は未実施です。
+
+- `nihongo` →「日本語」、`ashita` →「明日」: アプリの Enter→確定まで 約 176〜477ms
+- 30 字の読み（タイポ 1 個）: llama-server の応答 p50 約 281ms / p95 約 384ms（`-t 4`）
+- 30 字の p95 300ms 以内という目標は、GPU なしの 4 vCPU ランナーでは未達です。
+  詳しい実測と選定理由は `packaging/windows/LLAMA_BUILD.md`（リポジトリ内）を参照してください。
 
 ## アップグレード
 
-- 新しいインストーラを実行すると、同じ場所へプログラムを上書きし、TSF DLL を
-  登録解除 → 差し替え → 再登録します。
+- 新しいインストーラを実行すると、同じ場所へプログラム・llama.cpp・モデルを上書きし、
+  TSF DLL を登録解除 → 差し替え → 再登録します。
 - `%APPDATA%\tsuzuri\tsuzuri.toml` と `learning.json` は保持されます。
-- **実行中の `tsuzuri-win.exe` と、TSF TIP を使っているアプリ（メモ帳・ブラウザ等）を
-  すべて終了してから**インストーラを実行してください。DLL が使用中だと差し替えに失敗します。
-  （アップグレード後にアプリを再起動してください。）
+- **実行中の `tsuzuri-win.exe`、`llama-server.exe`、TSF TIP を使っているアプリ
+  （メモ帳・ブラウザ等）をすべて終了してから**インストーラを実行してください。
+  DLL やモデルが使用中だと差し替えに失敗します。アップグレード後にアプリを再起動してください。
 
 ## アンインストール
 
 - Windows の「設定 → アプリ → Tsuzuri」または管理者権限の
   `%ProgramFiles%\Tsuzuri\uninstall.exe` から削除できます（サイレント実行は `uninstall.exe /S`）。
-- TSF の登録を解除（64-bit `regsvr32 /u /s`）し、プログラム、スタートメニューの
-  ショートカット、マシン側の登録情報を削除します。
+- TSF の登録を解除（64-bit `regsvr32 /u /s`）し、プログラム・llama.cpp・モデル・
+  ドキュメント、スタートメニューのショートカット、マシン側の登録情報を削除します。
 - **ユーザー設定と学習辞書（`%APPDATA%\tsuzuri`）は自動では削除しません。**
   完全に削除したい場合は `%APPDATA%\tsuzuri` を手動で削除してください。
 
@@ -78,5 +121,6 @@ regsvr32 /u "%ProgramFiles%\Tsuzuri\tsuzuri_tsf.dll"
 ## 現在の制限
 
 - `tsuzuri-win.exe` はコンソールウィンドウを開いて常駐します。
+- インストーラと実行ファイルは未署名です（SmartScreen 警告）。
 - TSF TIP の実機入力検証（`docs/TESTS.md`）は進行中です。TSF 側の表示属性・候補ウィンドウ
   連携は未実装です。

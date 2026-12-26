@@ -1,8 +1,10 @@
 # Tsuzuri CI / Release
 #
-# - すべてのブランチ push と pull_request: Linux 単体試験 + Windows 単体試験 + NSIS インストーラの実機テスト
-#   （tsuzuri-win.exe と TSF TIP DLL tsuzuri_tsf.dll をビルドし、TSF COM 登録/解除まで確認）
-# - タグ push (v*): 上記に加えて private GitHub Release へ生成物を添付
+# - すべてのブランチ push と pull_request: Linux 単体試験 + Windows 単体試験 + 自己完結 NSIS インストーラの実機テスト
+#   （tsuzuri-win.exe / tsuzuri_tsf.dll / llama.cpp b13712 CPU ビルド / 同梱モデル / ライセンス類をビルドし、
+#    TSF COM 登録/解除・同梱物・初回設定・upgrade・uninstall まで確認）
+# - タグ push (v*): 上記に加えて private GitHub Release へ生成物（インストーラ・単体 exe/dll・
+#   MODEL_CARD/NOTICES/LICENSE・対応ソース tarball・SHA256SUMS）を添付
 # - workflow_dispatch: 手動実行（Release はタグ ref のときだけ）
 #
 # keydrop.yml（workflow_dispatch 専用のキー取りこぼし試験）とは独立。ここからは呼ばない。
@@ -29,6 +31,14 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # インストーラに同梱する llama.cpp 公式 Windows CPU x64 ビルド（T-11 と同じ b13712）
+  LLAMA_TAG: b13712
+  LLAMA_WIN_ZIP: llama-b13712-bin-win-cpu-x64.zip
+  LLAMA_WIN_ZIP_SHA256: 6581956c33d377e206cb29090cbc36266412b47c2e9a20f710739e7f1ab3957a
+  # 同梱モデルは v0.2.0 の private Release 資産から取得する（SHA-256 固定）
+  BUNDLED_MODEL_TAG: v0.2.0
+  BUNDLED_MODEL_ASSET: zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf
+  BUNDLED_MODEL_SHA256: 6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04
 
 jobs:
   linux-test:
@@ -126,6 +136,49 @@ jobs:
           & $makensis -VERSION
           if ($LASTEXITCODE -ne 0) { throw "makensis -VERSION failed" }
 
+      - name: Download llama.cpp b13712 Windows CPU build (pinned SHA-256)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $dir = Join-Path $env:RUNNER_TEMP "tsuzuri-llama"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $zip = Join-Path $dir $env:LLAMA_WIN_ZIP
+          $url = "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA_TAG/$env:LLAMA_WIN_ZIP"
+          Write-Host "downloading $url"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "llama zip sha256=$sha bytes=$((Get-Item -LiteralPath $zip).Length)"
+          if ($sha -ne $env:LLAMA_WIN_ZIP_SHA256) { throw "llama.cpp zip SHA-256 mismatch: $sha" }
+          $dest = Join-Path $dir "llama"
+          if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          if (-not (Test-Path (Join-Path $dest "llama-server.exe"))) { throw "llama-server.exe missing in llama.cpp zip" }
+          Write-Host "llama-server.exe sha256=$((Get-FileHash -LiteralPath (Join-Path $dest 'llama-server.exe') -Algorithm SHA256).Hash.ToLower())"
+          "LLAMA_DIR=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Download bundled model from v0.2.0 private release via GitHub API
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $dir = Join-Path $env:RUNNER_TEMP "tsuzuri-llama"
+          $apiBase = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          $auth = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'X-GitHub-Api-Version' = '2022-11-28'; 'User-Agent' = 'tsuzuri-ci' }
+          $rel = Invoke-RestMethod -Uri "$apiBase/releases/tags/$env:BUNDLED_MODEL_TAG" -Headers $auth
+          $asset = $rel.assets | Where-Object { $_.name -eq $env:BUNDLED_MODEL_ASSET } | Select-Object -First 1
+          if (-not $asset) { throw "model asset not found: $($env:BUNDLED_MODEL_ASSET) in $($env:BUNDLED_MODEL_TAG)" }
+          $out = Join-Path $dir $env:BUNDLED_MODEL_ASSET
+          $dlHeaders = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/octet-stream'; 'User-Agent' = 'tsuzuri-ci' }
+          Invoke-WebRequest -Uri "$apiBase/releases/assets/$($asset.id)" -Headers $dlHeaders -OutFile $out
+          $sha = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLower()
+          $len = (Get-Item -LiteralPath $out).Length
+          Write-Host "model sha256=$sha bytes=$len"
+          if ($sha -ne $env:BUNDLED_MODEL_SHA256) { throw "model SHA-256 mismatch: $sha" }
+          "MODEL_PATH=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build NSIS installer
         shell: pwsh
         run: |
@@ -133,8 +186,13 @@ jobs:
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           if (-not $version) { throw "workspace version not found in Cargo.toml" }
           Write-Host "version: $version"
-          & .\packaging\windows\build-installer.ps1 -Version $version
+          & .\packaging\windows\build-installer.ps1 -Version $version `
+            -LlamaDir $env:LLAMA_DIR -ModelGguf $env:MODEL_PATH `
+            -SidecarExtraArgs '"--ctx-size", "512", "--metrics", "--no-webui", "-t", "4"'
           if ($LASTEXITCODE -ne 0) { throw "installer build failed with exit code $LASTEXITCODE" }
+          $setup = Get-Item (Join-Path .\dist "Tsuzuri-Setup-$version.exe")
+          Write-Host ("installer: {0} bytes" -f $setup.Length)
+          if ($setup.Length -lt 100MB) { throw "installer is unexpectedly small ($($setup.Length) bytes); bundled model missing?" }
 
       - name: Test installer (silent install / upgrade / uninstall)
         shell: pwsh
@@ -151,6 +209,14 @@ jobs:
           $ErrorActionPreference = "Stop"
           Copy-Item .\target\release\tsuzuri-win.exe .\dist\tsuzuri-win.exe -Force
           Copy-Item .\target\release\tsuzuri_tsf.dll .\dist\tsuzuri_tsf.dll -Force
+          Copy-Item .\docs\MODEL_CARD.md .\dist\MODEL_CARD.md -Force
+          Copy-Item .\packaging\windows\NOTICES.txt .\dist\NOTICES.txt -Force
+          Copy-Item .\LICENSE-MIT .\dist\LICENSE-MIT -Force
+          Copy-Item .\LICENSE-APACHE .\dist\LICENSE-APACHE -Force
+          Copy-Item .\licenses\CC-BY-SA-4.0.txt .\dist\LICENSE-CC-BY-SA-4.0.txt -Force
+          Copy-Item .\licenses\llama.cpp-MIT.txt .\dist\LICENSE-llama.cpp-MIT.txt -Force
+          Copy-Item .\licenses\LLVM-OpenMP-Apache-2.0-with-LLVM-exceptions.txt .\dist\LICENSE-LLVM-OpenMP.txt -Force
+          Copy-Item .\packaging\models\tsuzuri-zenz-finetune-source-20261225.tar.gz .\dist\ -Force
           $lines = Get-ChildItem .\dist -File |
             Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
             Sort-Object Name |
@@ -194,10 +260,39 @@ jobs:
             exit 1
           fi
           test -f "dist/Tsuzuri-Setup-$version.exe" || { echo "::error::installer missing: dist/Tsuzuri-Setup-$version.exe"; exit 1; }
-          test -f dist/tsuzuri-win.exe || { echo "::error::tsuzuri-win.exe missing"; exit 1; }
-          test -f dist/tsuzuri_tsf.dll || { echo "::error::tsuzuri_tsf.dll missing"; exit 1; }
-          test -f dist/SHA256SUMS.txt || { echo "::error::SHA256SUMS.txt missing"; exit 1; }
+          setup="dist/Tsuzuri-Setup-$version.exe"
+          setup_size="$(stat -c %s "$setup")"
+          echo "installer: $setup ($setup_size bytes)"
+          if [ "$setup_size" -lt 104857600 ]; then
+            echo "::error::installer is unexpectedly small ($setup_size bytes); bundled model missing?"
+            exit 1
+          fi
+          for f in tsuzuri-win.exe tsuzuri_tsf.dll MODEL_CARD.md NOTICES.txt \
+                   LICENSE-MIT LICENSE-APACHE LICENSE-CC-BY-SA-4.0.txt \
+                   LICENSE-llama.cpp-MIT.txt LICENSE-LLVM-OpenMP.txt \
+                   tsuzuri-zenz-finetune-source-20261225.tar.gz SHA256SUMS.txt; do
+            [ -f "dist/$f" ] || { echo "::error::missing release file: dist/$f"; exit 1; }
+          done
+          if ls dist/*.gguf >/dev/null 2>&1; then
+            echo "::error::standalone GGUF should not be attached from v0.3.0 onward (model is bundled in the installer)"
+            exit 1
+          fi
           cat dist/SHA256SUMS.txt
+
+      - name: Prepare release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          {
+            cat packaging/windows/RELEASE_NOTES.md
+            echo
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body
+          } > release-notes.md
+          echo "--- release notes head ---"
+          head -n 12 release-notes.md
 
       - name: Publish private GitHub Release
         shell: bash
@@ -207,8 +302,9 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
             gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
-              --title "Tsuzuri $TAG" --generate-notes
+              --title "Tsuzuri $TAG" --notes-file release-notes.md
           fi
