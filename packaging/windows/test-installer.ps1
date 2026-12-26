@@ -97,7 +97,14 @@ if (Test-Path $startMenuLnk) { Remove-Item -Force $startMenuLnk }
 
 try {
     # 1) Fresh silent install (machine-wide)
-    Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+    $installProc = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
+    Write-Host "installer exit code: $($installProc.ExitCode)"
+    if (Test-Path $installDir) {
+        Write-Host ("install dir after install:`n" + ((Get-ChildItem -LiteralPath $installDir -File | Select-Object Name, Length | Format-Table -AutoSize | Out-String)))
+    } else {
+        Write-Host "install dir does not exist after install"
+    }
+    if ($installProc.ExitCode -ne 0) { throw "installer exited with $($installProc.ExitCode)" }
     Wait-Until { Test-Path $exe } "file $exe after install"
     Wait-Until { Test-Path $dll } "file $dll after install"
     Wait-Until { Test-Path $uninstaller } "uninstaller after install"
