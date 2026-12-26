@@ -49,7 +49,7 @@ use windows::Win32::UI::TextServices::{
     TF_DISPLAYATTRIBUTE, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_LS_DOT, TF_LS_SOLID,
 };
 
-use tsuzuri_core::{KeyEvent, Modifiers};
+use tsuzuri_core::{KeyEvent, Modifiers, TOUNICODE_FLAG_NO_STATE_CHANGE};
 
 use crate::bridge::{
     build_tsf_key_state, translate_tsf_vk_with_resolver, TsfEditOp, TsfTipCore,
@@ -67,8 +67,6 @@ use crate::popup_win::TsfCandidatePopup;
 
 static DLL_REF_COUNT: AtomicU32 = AtomicU32::new(0);
 static DLL_MODULE: AtomicIsize = AtomicIsize::new(0);
-
-const TOUNICODE_FLAG_NO_STATE_CHANGE: u32 = 0x0004;
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

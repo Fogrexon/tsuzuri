@@ -16,12 +16,13 @@ tsuzuri (Cargo workspace)
 │   ├── sidecar.rs        # llama.cpp サイドカー自動起動・死活監視/再起動・SHA-256 検証付き自動DL
 │   ├── updater.rs        # 署名付き自動更新コア（latest.json/sig Ed25519検証・SHA-256・SemVer・ロールバック）
 │   ├── state.rs          # 入力状態機械 (Empty -> Composing -> Converting)
+│   ├── key_layout.rs     # 共有 ToUnicodeEx レイアウト変換境界（JIS/US/UK 等、win/tsf 共通）
 │   ├── converter.rs      # ConversionEngine trait + FixedDummyEngine / LocalLlamaEngine
 │   ├── config.rs         # tsuzuri.toml / 環境変数ローダー（既定URL・モデル名なし）
 │   └── frontend.rs       # OS フロントエンド境界 trait (TextOutputSink / InputFrontend)
 ├── crates/tsuzuri-win    # Phase 1 最小縦串フロントエンド（#[cfg(windows)] 分離）
 │   ├── win32_hook.rs     # WH_KEYBOARD_LL + ToUnicodeEx 配列追従 + SendInput(KEYEVENTF_UNICODE) + 試験用注入受理
-│   ├── key_layout.rs     # OS 非依存の ToUnicodeEx 境界・JIS/US 記号変換モデル
+│   ├── key_layout.rs     # tsuzuri-core::key_layout 再エクスポート＋JIS/US 単体試験
 │   ├── candidate_ui.rs   # Win32 非アクティブ常駐ポップアップ候補ウィンドウ（GDI）
 │   ├── tray_ui.rs        # Win32 タスクトレイ常駐アイコン（有効/無効・設定・更新確認/通知・サイドカー状態・終了）
 │   ├── updater_win.rs    # Win32 自動更新ランタイム（起動時/24h確認・UAC `/S` 適用・版確認・ロールバック）

@@ -9,6 +9,7 @@
 pub mod config;
 pub mod converter;
 pub mod frontend;
+pub mod key_layout;
 pub mod learning;
 pub mod romaji;
 pub mod romaji_variants;
@@ -32,6 +33,10 @@ pub use converter::{
     JINEN_ZENZ_OUTPUT_TAG,
 };
 pub use frontend::{dispatch_key_event, FrontendError, InputFrontend, TextOutputSink};
+pub use key_layout::{
+    build_key_state_for_tounicode, translate_vk_with_resolver, ToUnicodeOutcome,
+    TOUNICODE_FLAG_NO_STATE_CHANGE,
+};
 pub use learning::{default_learning_dict_path, LearnedEntry, LearningDictionary};
 pub use romaji::{
     convert_romaji_to_hiragana, decode_romaji_lattice, hiragana_to_katakana,

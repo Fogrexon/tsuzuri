@@ -5,6 +5,10 @@
 //! (`OnTestKeyDown` -> `OnKeyDown` -> `ITfEditSession` composition/commit ops)
 //! is unit-tested natively on Linux (`cargo test -p tsuzuri-tsf`).
 
+use tsuzuri_core::key_layout::{
+    build_key_state_for_tounicode, translate_vk_with_resolver, ToUnicodeOutcome, VK_OEM_2,
+    VK_OEM_4, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+};
 use tsuzuri_core::{
     build_engine, build_learning_dictionary, dispatch_key_event, CompositionView, FrontendError,
     ImeMode, ImePhase, ImeSession, KeyCode, KeyEvent, Modifiers, TextOutputSink, TsuzuriConfig,
@@ -47,59 +51,17 @@ impl TextOutputSink for TsfEditCollector {
     }
 }
 
-/// Platform-independent representation of a Win32 `ToUnicodeEx` result for TSF key translation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TsfToUnicodeOutcome {
-    None,
-    DeadKey,
-    Chars(String),
-}
+/// Re-export of the shared [`tsuzuri_core::key_layout::ToUnicodeOutcome`] type.
+pub type TsfToUnicodeOutcome = ToUnicodeOutcome;
 
-impl TsfToUnicodeOutcome {
-    pub fn from_raw(ret: i32, buf: &[u16]) -> Self {
-        if ret < 0 {
-            Self::DeadKey
-        } else if ret == 0 {
-            Self::None
-        } else {
-            let len = (ret as usize).min(buf.len());
-            Self::Chars(String::from_utf16_lossy(&buf[..len]))
-        }
-    }
-}
-
-/// Builds a 256-byte `lpKeyState` buffer for `ToUnicodeEx` from explicit modifier & CapsLock flags.
+/// Builds a 256-byte `lpKeyState` buffer for `ToUnicodeEx` via the shared core helper.
 pub fn build_tsf_key_state(modifiers: Modifiers, caps_lock_on: bool) -> [u8; 256] {
-    const VK_SHIFT: usize = 0x10;
-    const VK_CONTROL: usize = 0x11;
-    const VK_MENU: usize = 0x12;
-    const VK_CAPITAL: usize = 0x14;
-    const VK_LSHIFT: usize = 0xA0;
-    const VK_LCONTROL: usize = 0xA2;
-    const VK_LMENU: usize = 0xA4;
-
-    let mut state = [0u8; 256];
-    if modifiers.shift {
-        state[VK_SHIFT] = 0x80;
-        state[VK_LSHIFT] = 0x80;
-    }
-    if modifiers.ctrl {
-        state[VK_CONTROL] = 0x80;
-        state[VK_LCONTROL] = 0x80;
-    }
-    if modifiers.alt {
-        state[VK_MENU] = 0x80;
-        state[VK_LMENU] = 0x80;
-    }
-    if caps_lock_on {
-        state[VK_CAPITAL] = 0x01;
-    }
-    state
+    build_key_state_for_tounicode(modifiers, caps_lock_on)
 }
 
 /// Translates Win32 virtual key codes received by `ITfKeyEventSink::OnTestKeyDown` /
-/// `OnKeyDown` into platform-independent [`KeyEvent`]s using an injectable `ToUnicodeEx`
-/// character resolver so US and JIS layouts are followed accurately.
+/// `OnKeyDown` into platform-independent [`KeyEvent`]s using the shared `tsuzuri-core`
+/// layout translator so `tsuzuri-win` and `tsuzuri-tsf` behave identically.
 pub fn translate_tsf_vk_with_resolver<F>(
     vk: u16,
     scan_code: u32,
@@ -109,78 +71,12 @@ pub fn translate_tsf_vk_with_resolver<F>(
 where
     F: FnOnce(u16, u32, Modifiers) -> TsfToUnicodeOutcome,
 {
-    const VK_BACK: u16 = 0x08;
-    const VK_TAB: u16 = 0x09;
-    const VK_RETURN: u16 = 0x0D;
-    const VK_ESCAPE: u16 = 0x1B;
-    const VK_CONVERT: u16 = 0x1C;
-    const VK_NONCONVERT: u16 = 0x1D;
-    const VK_SPACE: u16 = 0x20;
-    const VK_LEFT: u16 = 0x25;
-    const VK_UP: u16 = 0x26;
-    const VK_RIGHT: u16 = 0x27;
-    const VK_DOWN: u16 = 0x28;
-    const VK_OEM_3: u16 = 0xC0;
-    const VK_OEM_AUTO: u16 = 0xF3;
-    const VK_OEM_ENLW: u16 = 0xF4;
-
-    if vk == VK_OEM_AUTO || vk == VK_OEM_ENLW {
-        return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
-    }
-    if vk == VK_SPACE && modifiers.ctrl && !modifiers.alt {
-        return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
-    }
-    if vk == VK_OEM_3 && modifiers.alt && !modifiers.ctrl {
-        return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
-    }
-
-    let special = match vk {
-        VK_RETURN => Some(KeyCode::Enter),
-        VK_SPACE => Some(KeyCode::Space),
-        VK_BACK => Some(KeyCode::Backspace),
-        VK_ESCAPE => Some(KeyCode::Escape),
-        VK_TAB => Some(KeyCode::Tab),
-        VK_UP => Some(KeyCode::Up),
-        VK_DOWN => Some(KeyCode::Down),
-        VK_LEFT => Some(KeyCode::Left),
-        VK_RIGHT => Some(KeyCode::Right),
-        VK_CONVERT => Some(KeyCode::Convert),
-        VK_NONCONVERT => Some(KeyCode::NonConvert),
-        _ => None,
-    };
-    if let Some(code) = special {
-        return Some(KeyEvent::with_modifiers(code, modifiers));
-    }
-
-    if modifiers.ctrl || modifiers.alt {
-        return None;
-    }
-
-    match resolve_unicode(vk, scan_code, modifiers) {
-        TsfToUnicodeOutcome::Chars(s) => {
-            let first = s.chars().next()?;
-            let ch = if first == '\u{00A5}' { '\\' } else { first };
-            if ch.is_ascii_graphic() {
-                Some(KeyEvent::with_modifiers(KeyCode::Char(ch), modifiers))
-            } else {
-                None
-            }
-        }
-        TsfToUnicodeOutcome::None | TsfToUnicodeOutcome::DeadKey => None,
-    }
+    translate_vk_with_resolver(vk, scan_code, modifiers, resolve_unicode)
 }
 
 /// Fallback static VK translator kept for layout-agnostic unit tests.
 pub fn translate_tsf_vk(vk: u16, modifiers: Modifiers) -> Option<KeyEvent> {
     translate_tsf_vk_with_resolver(vk, 0, modifiers, |vk, _, m| {
-        const VK_OEM_MINUS: u16 = 0xBD;
-        const VK_OEM_COMMA: u16 = 0xBC;
-        const VK_OEM_PERIOD: u16 = 0xBE;
-        const VK_OEM_2: u16 = 0xBF;
-        const VK_OEM_4: u16 = 0xDB;
-        const VK_OEM_6: u16 = 0xDD;
-        const VK_OEM_7: u16 = 0xDE;
-
         let ch = match vk {
             0x41..=0x5A => {
                 let base = (vk as u8) as char;
