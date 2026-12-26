@@ -40,7 +40,7 @@ on:
           - 'true'
           - 'false'
       run_real_model:
-        description: 'T-11 実モデル E2E（llama.cpp + 最終 GGUF、ダウンロードあり・既定 OFF）を実行する'
+        description: 'T-11 実モデル E2E（同梱インストーラ v0.3.0 + 手動 llama.cpp/GGUF、ダウンロードあり・既定 OFF）を実行する'
         required: false
         default: 'false'
         type: choice
@@ -162,11 +162,15 @@ jobs:
 
 
   real-model:
-    name: Real model E2E (T-11, llama.cpp + GGUF)
+    name: "Real model E2E (T-11: installer + manual llama.cpp/GGUF)"
     if: ${{ github.event.inputs.run_real_model == 'true' }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
+      INSTALLER_TAG: v0.3.0
+      INSTALLER_ASSET: Tsuzuri-Setup-0.3.0.exe
+      INSTALLER_SHA256: 1dfdedb34a89f0e224b4ff038f227cd471bbecf0c908251a8ef4bb9af3d9e0a5
+      INSTALLER_VERSION: 0.3.0
       LLAMA_TAG: b13712
       LLAMA_ZIP: llama-b13712-bin-win-cpu-x64.zip
       LLAMA_ZIP_SHA256: 6581956c33d377e206cb29090cbc36266412b47c2e9a20f710739e7f1ab3957a
@@ -187,6 +191,43 @@ jobs:
         run: |
           cargo build -p tsuzuri-win --release --locked
           cargo build -p tsuzuri-tsf --release --locked
+
+      - name: Download installer from release via GitHub API (private repo)
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = Join-Path $env:RUNNER_TEMP 'tsuzuri-t11'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $apiBase = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          $auth = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'X-GitHub-Api-Version' = '2022-11-28'; 'User-Agent' = 'tsuzuri-ci' }
+          $rel = Invoke-RestMethod -Uri "$apiBase/releases/tags/$env:INSTALLER_TAG" -Headers $auth
+          $asset = $rel.assets | Where-Object { $_.name -eq $env:INSTALLER_ASSET } | Select-Object -First 1
+          if (-not $asset) { throw "release asset not found: $($env:INSTALLER_ASSET) (tag $($env:INSTALLER_TAG))" }
+          "installer_asset_id=$($asset.id) expected_bytes=$($asset.size)"
+          $out = Join-Path $dir $env:INSTALLER_ASSET
+          $dlHeaders = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/octet-stream'; 'User-Agent' = 'tsuzuri-ci' }
+          Invoke-WebRequest -Uri "$apiBase/releases/assets/$($asset.id)" -Headers $dlHeaders -OutFile $out
+          $sha = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLower()
+          "installer_sha256=$sha bytes=$((Get-Item -LiteralPath $out).Length)"
+          if ($sha -ne $env:INSTALLER_SHA256) { throw "installer SHA-256 mismatch: $sha" }
+          "INSTALLER_PATH=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: T-11 installer E2E (bundled llama-server + GGUF, silent install, tsuzuri-win + TSF)
+        shell: pwsh
+        run: |
+          powershell.exe -STA -NoProfile -File tools\win\acceptance\Invoke-InstallerRealModelE2E.ps1 `
+            -SetupPath $env:INSTALLER_PATH `
+            -SetupSha256 $env:INSTALLER_SHA256 `
+            -ExpectedVersion $env:INSTALLER_VERSION `
+            -OutDir results\real-model-installer
+          $code = $LASTEXITCODE
+          "installer_real_model_exit=$code"
+          if (Test-Path results\real-model-installer\report.md) { Get-Content results\real-model-installer\report.md -Encoding UTF8 }
+          if (Test-Path results\real-model-installer\diagnostics.txt) { Get-Content results\real-model-installer\diagnostics.txt -Encoding UTF8 }
+          exit $code
 
       - name: Download llama.cpp pinned Windows CPU build
         shell: pwsh
@@ -256,7 +297,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-real-model-results
-          path: results/real-model/
+          path: results/
           if-no-files-found: warn
 
   tray-settings:
