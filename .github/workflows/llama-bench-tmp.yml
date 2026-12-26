@@ -77,45 +77,31 @@ jobs:
           if ($sha -ne $env:MODEL_SHA256) { throw "model SHA-256 mismatch: $sha" }
           "MODEL_PATH=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Bench CPU build
+      - name: Bench CPU build (default threads)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
           & .\packaging\windows\bench-llama.ps1 -ServerExe "$env:CPU_DIR\llama-server.exe" -ModelPath $env:MODEL_PATH -Label cpu -OutDir results\llama-bench
           "cpu_bench_exit=$LASTEXITCODE"
 
-      - name: Bench Vulkan build (-ngl 99)
+      - name: Bench CPU build (-t 4)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          & .\packaging\windows\bench-llama.ps1 -ServerExe "$env:VULKAN_DIR\llama-server.exe" -ModelPath $env:MODEL_PATH -Label vulkan -OutDir results\llama-bench -ServerArgs '-ngl 99'
-          "vulkan_bench_exit=$LASTEXITCODE"
+          & .\packaging\windows\bench-llama.ps1 -ServerExe "$env:CPU_DIR\llama-server.exe" -ModelPath $env:MODEL_PATH -Label cpu-t4 -OutDir results\llama-bench -ServerArgs '-t 4'
+          "cpu_t4_bench_exit=$LASTEXITCODE"
 
-      - name: Build tsuzuri-win and tsuzuri_tsf.dll for T-11 app E2E
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          cargo build -p tsuzuri-win --release --locked
-          cargo build -p tsuzuri-tsf --release --locked
-
-      - name: T-11 app E2E with CPU build
+      - name: Bench Vulkan build (-ngl 99 -t 4)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          powershell.exe -STA -NoProfile -File tools\win\acceptance\Invoke-RealModelE2E.ps1 `
-            -ExePath target\release\tsuzuri-win.exe `
-            -SidecarBinary "$env:CPU_DIR\llama-server.exe" `
-            -ModelPath $env:MODEL_PATH -ModelSha256 $env:MODEL_SHA256 `
-            -OutDir results\t11-cpu -LlamaTag $env:LLAMA_TAG -LlamaZipSha256 $env:LLAMA_CPU_SHA256
-          "t11_cpu_exit=$LASTEXITCODE"
-          if (Test-Path results\t11-cpu\report.md) { Get-Content results\t11-cpu\report.md -Encoding UTF8 }
+          & .\packaging\windows\bench-llama.ps1 -ServerExe "$env:VULKAN_DIR\llama-server.exe" -ModelPath $env:MODEL_PATH -Label vulkan-t4 -OutDir results\llama-bench -ServerArgs '-ngl 99 -t 4'
+          "vulkan_t4_bench_exit=$LASTEXITCODE"
 
       - name: Upload bench artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: llama-bench-results
-          path: |
-            results/llama-bench/
-            results/t11-cpu/
+          path: results/llama-bench/
           if-no-files-found: warn
