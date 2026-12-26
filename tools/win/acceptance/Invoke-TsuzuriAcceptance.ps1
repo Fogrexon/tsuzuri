@@ -96,6 +96,9 @@ public class AccNative
     public static extern IntPtr GetKeyboardLayout(uint idThread);
 
     [DllImport("user32.dll")]
+    public static extern bool UnloadKeyboardLayout(IntPtr hkl);
+
+    [DllImport("user32.dll")]
     public static extern uint MapVirtualKeyExW(uint uCode, uint uMapType, IntPtr hkl);
 
     [DllImport("user32.dll", SetLastError = false)]
@@ -835,68 +838,84 @@ Add-Check -Id 'T-08' -Case '戻して再度変換（混在状態の続きに確�
 # ---------------------------------------------------------------------------
 # T-13 JIS キーボード配列（ToUnicodeEx 追従）の記号入力
 # ---------------------------------------------------------------------------
+# ランナーの 00000411 は既定で KBDJPN.DLL（US 配列と同じ VK マップ）を指す。
+# JIS 106/109 配列を試験するため、Layout File を KBD106.DLL に切り替えてから
+# LoadKeyboardLayout('00000411') する（終了時に元へ戻す）。
 
-$origHkl = [AccNative]::GetKeyboardLayout(0)
-$hklUs = [AccNative]::LoadKeyboardLayoutW('00000409', 0x00000001)
-$hklJis = [AccNative]::LoadKeyboardLayoutW('00000411', 0x00000001)
-$jisLoaded = ($hklJis -ne [IntPtr]::Zero) -and ($hklUs -ne [IntPtr]::Zero)
-Write-Host ("[T-13] origHkl=0x{0:X} hklUs=0x{1:X} hklJis=0x{2:X}" -f $origHkl.ToInt64(), $hklUs.ToInt64(), $hklJis.ToInt64())
-try {
-    foreach ($vk in @(0xE2, 0xC0, 0xBA, 0xBB, 0xDE, 0xDB, 0xDD, 0xBD, 0xDC)) {
-        Write-Host ("[T-13 probe] JIS " + [AccNative]::ProbeToUnicode($hklJis, [uint32]$vk, $false))
-        Write-Host ("[T-13 probe] JIS " + [AccNative]::ProbeToUnicode($hklJis, [uint32]$vk, $true))
-        Write-Host ("[T-13 probe] US  " + [AccNative]::ProbeToUnicode($hklUs, [uint32]$vk, $false))
-    }
-    $hklList = New-Object IntPtr[] 64
-    $hklCount = [AccNative]::GetKeyboardLayoutList(64, $hklList)
-    Write-Host ("[T-13 layouts] n=" + $hklCount + " " + (($hklList[0..($hklCount - 1)] | ForEach-Object { '0x{0:X}' -f $_.ToInt64() }) -join ' '))
+$klPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411'
+$origLayoutFile = ''
+try { $origLayoutFile = (Get-ItemProperty -LiteralPath $klPath -ErrorAction Stop).'Layout File' } catch { }
+$kbd106Path = Join-Path $env:WINDIR 'System32\KBD106.DLL'
+$jisAvailable = Test-Path -LiteralPath $kbd106Path
+Write-Host ("[T-13] LayoutFile=$origLayoutFile kbd106=" + $jisAvailable)
+$switchedLayout = $false
+if ($jisAvailable -and ($origLayoutFile -notmatch 'KBD106')) {
     try {
-        $kl = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411' -ErrorAction Stop
-        Write-Host ("[T-13 klid 00000411] Layout File=" + $kl.'Layout File' + " Layout Text=" + $kl.'Layout Text')
-    } catch { Write-Host ("[T-13 klid] err: " + $_) }
-} catch { Write-Host ("[T-13 probe] err: " + $_) }
-if (-not $jisLoaded) {
-    Add-Case -Id 'T-13' -Case 'JIS 配列の記号入力' -Status 'SKIP' -Detail 'LoadKeyboardLayout(00000409/00000411) が失敗'
+        Set-ItemProperty -LiteralPath $klPath -Name 'Layout File' -Value 'KBD106.DLL'
+        $switchedLayout = $true
+    } catch { Write-Host ("[T-13] layout switch err: " + $_) }
 }
-else {
-    # US 配列の記号ベースライン（@ と _）
-    [void][AccNative]::ActivateKeyboardLayout($hklUs, 0)
-    $usActive = ([AccNative]::GetKeyboardLayout(0) -eq $hklUs)
-    Reset-State
-    Send-VkTap -Vk 0x32 -Modifiers @(0x10)   # Shift+2 → @ (US)
-    Send-VkTap -Vk 0xBD -Modifiers @(0x10)   # Shift+OEM_MINUS → _ (US)
-    Send-VkTap -Vk 0x0D -Modifiers @(0x10)   # Shift+Enter → ひらがな確定
-    $usSym = Wait-Condition -Condition { $script:Box.Text -ceq '@_' } -TimeoutMs 2000
-    Add-Check -Id 'T-13' -Case 'US 配列: Shift+2 → @ / Shift+OEM_MINUS → _ がそのまま確定する' -Pass ($usActive -and $usSym) -Expected '@_' -Actual ("usActive=$usActive text=[" + $script:Box.Text + "]")
+$origHkl = [AccNative]::GetKeyboardLayout(0)
+$hklUs = [IntPtr]::Zero
+$hklJis = [IntPtr]::Zero
+try {
+    $hklUs = [AccNative]::LoadKeyboardLayoutW('00000409', 0x00000001)
+    $hklJis = [AccNative]::LoadKeyboardLayoutW('00000411', 0x00000001)
+    $jisLoaded = ($hklJis -ne [IntPtr]::Zero) -and ($hklUs -ne [IntPtr]::Zero)
+    Write-Host ("[T-13] origHkl=0x{0:X} hklUs=0x{1:X} hklJis=0x{2:X}" -f $origHkl.ToInt64(), $hklUs.ToInt64(), $hklJis.ToInt64())
+    if (-not $jisAvailable) {
+        Add-Case -Id 'T-13' -Case 'JIS 配列の記号入力' -Status 'SKIP' -Detail 'KBD106.DLL がランナーに無い（00000411 は KBDJPN.DLL のため JIS 配列を読み込めない）'
+    }
+    elseif (-not $jisLoaded) {
+        Add-Case -Id 'T-13' -Case 'JIS 配列の記号入力' -Status 'SKIP' -Detail 'LoadKeyboardLayout(00000409/00000411) が失敗'
+    }
+    else {
+        # US 配列の記号ベースライン（@ と _）
+        [void][AccNative]::ActivateKeyboardLayout($hklUs, 0)
+        $usActive = ([AccNative]::GetKeyboardLayout(0) -eq $hklUs)
+        Reset-State
+        Send-VkTap -Vk 0x32 -Modifiers @(0x10)   # Shift+2 → @ (US)
+        Send-VkTap -Vk 0xBD -Modifiers @(0x10)   # Shift+OEM_MINUS → _ (US)
+        Send-VkTap -Vk 0x0D -Modifiers @(0x10)   # Shift+Enter → ひらがな確定
+        $usSym = Wait-Condition -Condition { $script:Box.Text -ceq '@_' } -TimeoutMs 2000
+        Add-Check -Id 'T-13' -Case 'US 配列: Shift+2 → @ / Shift+OEM_MINUS → _ がそのまま確定する' -Pass ($usActive -and $usSym) -Expected '@_' -Actual ("usActive=$usActive text=[" + $script:Box.Text + "]")
 
-    # JIS 配列に切り替え
-    [void][AccNative]::ActivateKeyboardLayout($hklJis, 0)
-    $jisActive = ([AccNative]::GetKeyboardLayout(0) -eq $hklJis)
-    Reset-State
-    Send-VkTap -Vk 0xE2 -Modifiers @(0x10)   # Shift+OEM_102 → _
-    Send-VkTap -Vk 0xC0                      # OEM_3 → @
-    Send-VkTap -Vk 0xDB                      # OEM_4 → [
-    Send-VkTap -Vk 0xDD                      # OEM_6 → ]
-    Send-VkTap -Vk 0xBA                      # OEM_1 → :
-    Send-VkTap -Vk 0xBB                      # OEM_PLUS → ;
-    Send-VkTap -Vk 0xBD                      # OEM_MINUS → -
-    Send-VkTap -Vk 0xDE                      # OEM_7 → ^
-    Send-VkTap -Vk 0xDC                      # OEM_5 → \
-    Send-VkTap -Vk 0x0D -Modifiers @(0x10)   # Shift+Enter → ひらがな確定
-    $jisSymOk = Wait-Condition -Condition { $script:Box.Text -ceq '_@「」:;ー^\' } -TimeoutMs 2500
-    Add-Check -Id 'T-13' -Case 'JIS 配列: _ @ [ ] : ; - ^ \ のキー入力が _@「」:;ー^\ と崩れずに確定する' -Pass ($jisActive -and $jisSymOk) -Expected '_@「」:;ー^\' -Actual ("jisActive=$jisActive text=[" + $script:Box.Text + "]")
+        # JIS 配列（KBD106.DLL）に切り替え
+        [void][AccNative]::ActivateKeyboardLayout($hklJis, 0)
+        $jisActive = ([AccNative]::GetKeyboardLayout(0) -eq $hklJis)
+        Reset-State
+        Send-VkTap -Vk 0xE2 -Modifiers @(0x10)   # Shift+OEM_102 → _
+        Send-VkTap -Vk 0xC0                      # OEM_3 → @
+        Send-VkTap -Vk 0xDB                      # OEM_4 → [
+        Send-VkTap -Vk 0xDD                      # OEM_6 → ]
+        Send-VkTap -Vk 0xBA                      # OEM_1 → :
+        Send-VkTap -Vk 0xBB                      # OEM_PLUS → ;
+        Send-VkTap -Vk 0xBD                      # OEM_MINUS → -
+        Send-VkTap -Vk 0xDE                      # OEM_7 → ^
+        Send-VkTap -Vk 0xDC                      # OEM_5 → \
+        Send-VkTap -Vk 0x0D -Modifiers @(0x10)   # Shift+Enter → ひらがな確定
+        $jisSymOk = Wait-Condition -Condition { $script:Box.Text -ceq '_@「」:;ー^\' } -TimeoutMs 2500
+        Add-Check -Id 'T-13' -Case 'JIS 配列: _ @ [ ] : ; - ^ \ のキー入力が _@「」:;ー^\ と崩れずに確定する' -Pass ($jisActive -and $jisSymOk) -Expected '_@「」:;ー^\' -Actual ("jisActive=$jisActive text=[" + $script:Box.Text + "]")
 
-    # JIS 配列でもローマ字入力は通常どおり変換できる
-    Reset-State
-    Send-Text 'nihongo'
-    Send-VkTap -Vk 0x0D
-    $jisRomaji = Wait-Condition -Condition { $script:Box.Text -ceq '日本語' } -TimeoutMs 3000
-    Add-Check -Id 'T-13' -Case 'JIS 配列: nihongo + Enter → 日本語（ローマ字入力はそのまま）' -Pass $jisRomaji -Expected '日本語' -Actual ("text=[" + $script:Box.Text + "]")
+        # JIS 配列でもローマ字入力は通常どおり変換できる
+        Reset-State
+        Send-Text 'nihongo'
+        Send-VkTap -Vk 0x0D
+        $jisRomaji = Wait-Condition -Condition { $script:Box.Text -ceq '日本語' } -TimeoutMs 3000
+        Add-Check -Id 'T-13' -Case 'JIS 配列: nihongo + Enter → 日本語（ローマ字入力はそのまま）' -Pass $jisRomaji -Expected '日本語' -Actual ("text=[" + $script:Box.Text + "]")
 
-    # 元の配列に戻す
-    [void][AccNative]::ActivateKeyboardLayout($origHkl, 0)
-    $restoredHkl = ([AccNative]::GetKeyboardLayout(0) -eq $origHkl)
-    Add-Check -Id 'T-13' -Case 'テスト後に元のキーボード配列へ戻る' -Pass $restoredHkl -Expected ("HKL=0x{0:X}" -f $origHkl.ToInt64()) -Actual ("HKL=0x{0:X}" -f [AccNative]::GetKeyboardLayout(0).ToInt64())
+        # 元の配列に戻す
+        [void][AccNative]::ActivateKeyboardLayout($origHkl, 0)
+        $restoredHkl = ([AccNative]::GetKeyboardLayout(0) -eq $origHkl)
+        Add-Check -Id 'T-13' -Case 'テスト後に元のキーボード配列へ戻る' -Pass $restoredHkl -Expected ("HKL=0x{0:X}" -f $origHkl.ToInt64()) -Actual ("HKL=0x{0:X}" -f [AccNative]::GetKeyboardLayout(0).ToInt64())
+    }
+}
+finally {
+    if ($switchedLayout) {
+        try { if ($hklJis -ne [IntPtr]::Zero) { [void][AccNative]::UnloadKeyboardLayout($hklJis) } } catch { }
+        try { Set-ItemProperty -LiteralPath $klPath -Name 'Layout File' -Value $origLayoutFile } catch { Write-Host ("[T-13] layout restore err: " + $_) }
+        Write-Host ("[T-13] LayoutFile restored=" + (Get-ItemProperty -LiteralPath $klPath).'Layout File')
+    }
 }
 
 # T-01 続き: 二重起動しない / 終了で素に戻る

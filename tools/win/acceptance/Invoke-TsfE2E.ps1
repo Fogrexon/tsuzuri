@@ -338,6 +338,19 @@ $envNames = @('TSUZURI_ENDPOINT', 'TSUZURI_MODEL', 'TSUZURI_PROMPT_FORMAT', 'TSU
     'TSUZURI_TEST_ACCEPT_INJECTED', 'TSUZURI_TEST_TRACE', 'TSUZURI_TEST_TRACE_LOG')
 foreach ($n in $envNames) { Remove-Item -Path ("Env:" + $n) -ErrorAction SilentlyContinue }
 
+# JIS 106/109 配列（KBD106.DLL）を有効化する。ランナーの 00000411 は既定で
+# KBDJPN.DLL（US 配列と同じ VK マップ）を指すため、Layout File を切り替えてから
+# ja-JP プロファイルを設定する（終了時に元へ戻す）。
+$script:KlPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411'
+$script:OrigLayoutFile = ''
+try { $script:OrigLayoutFile = (Get-ItemProperty -LiteralPath $script:KlPath -ErrorAction Stop).'Layout File' } catch { }
+$script:JisLayoutAvailable = Test-Path -LiteralPath (Join-Path $env:WINDIR 'System32\KBD106.DLL')
+$script:SwitchedLayout = $false
+if ($script:JisLayoutAvailable -and ($script:OrigLayoutFile -notmatch 'KBD106')) {
+    try { Set-ItemProperty -LiteralPath $script:KlPath -Name 'Layout File' -Value 'KBD106.DLL'; $script:SwitchedLayout = $true } catch { Diag ("layout switch err: " + $_) }
+}
+Diag ("jis_layout_available=" + $script:JisLayoutAvailable + " origLayoutFile=" + $script:OrigLayoutFile + " switched=" + $script:SwitchedLayout)
+
 $learningDefault = Join-Path $env:APPDATA 'tsuzuri\learning.json'
 if (Test-Path -LiteralPath $learningDefault) { Remove-Item -LiteralPath $learningDefault -Force -ErrorAction SilentlyContinue }
 
@@ -552,9 +565,15 @@ try {
     $edit19 = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
     $clip19 = Read-ClipboardAfterSelectAll -Hwnd $np.MainWindowHandle
     Diag ("TSF-19 edit=[" + $edit19 + "] clip=[" + $clip19 + "]")
-    Add-Check -Id 'TSF-19' -Case 'メモ帳（ja-JP/JIS 配列）: _ @ [ ] : ; - ^ \ のキー入力が _@「」:;ー^\ と確定する' `
-        -Pass (($edit19 -ceq '_@「」:;ー^\') -and ($clip19.Trim() -ceq '_@「」:;ー^\')) `
-        -Expected '_@「」:;ー^\' -Actual ("hkl=0x" + $npHkl.ToInt64().ToString('X') + " edit=[" + $edit19 + "] clip=[" + $clip19 + "]")
+    if (-not $script:JisLayoutAvailable) {
+        Add-Case -Id 'TSF-19' -Case 'メモ帳（ja-JP/JIS 配列）: _ @ [ ] : ; - ^ \ のキー入力が _@「」:;ー^\ と確定する' -Status 'SKIP' `
+            -Detail 'KBD106.DLL がランナーに無い（00000411 は KBDJPN.DLL のため JIS 配列を読み込めない）'
+    }
+    else {
+        Add-Check -Id 'TSF-19' -Case 'メモ帳（ja-JP/JIS 配列）: _ @ [ ] : ; - ^ \ のキー入力が _@「」:;ー^\ と確定する' `
+            -Pass (($edit19 -ceq '_@「」:;ー^\') -and ($clip19.Trim() -ceq '_@「」:;ー^\')) `
+            -Expected '_@「」:;ー^\' -Actual ("hkl=0x" + $npHkl.ToInt64().ToString('X') + " edit=[" + $edit19 + "] clip=[" + $clip19 + "]")
+    }
 }
 catch {
     Add-Case -Id 'TSF-04..09' -Case 'メモ帳テストの途中で例外' -Status 'FAIL' -Detail ($_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage)
@@ -800,6 +819,12 @@ else {
 try {
     if ($origList) { Set-WinUserLanguageList -LanguageList $origList -Force; Diag 'language list restored' }
 } catch { Diag ("lang restore err: " + $_) }
+if ($script:SwitchedLayout) {
+    try {
+        Set-ItemProperty -LiteralPath $script:KlPath -Name 'Layout File' -Value $script:OrigLayoutFile
+        Diag ("keyboard layout file restored=" + (Get-ItemProperty -LiteralPath $script:KlPath).'Layout File')
+    } catch { Diag ("layout restore err: " + $_) }
+}
 try { Set-WinDefaultInputMethodOverride -InputTip ''; Diag 'default input override cleared' } catch { Diag ("override clear err: " + $_) }
 if (-not $KeepRegistered) {
     $up = Start-Process -FilePath $reg -ArgumentList @('/s', '/u', ('"' + $script:Dll + '"')) -Wait -PassThru
