@@ -763,6 +763,11 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - 補足: 同じテストは run 51918727041 で 21/23（T-11I-16 のモジュールパス確認が読み込み前に走って FAIL、
   変換自体は成功）、run 51921016475 で 22/23（アンインストールが一時的に成功し、TSF モジュール確認を修正済み）。
   不安定だったのは TSF モジュールパス確認のタイミングと DLL ロック。前者はテスト側で変換後に再確認するよう修正した。
+- 再実行（2026-12-26、入力発布の DLL ロック対策 `54772b3` 後、run 51929011804、commit `16cb7ad`）: **21/23 PASS**。
+  アップグレード T-11I-21 は新方式（`HKLM\Software\Tsuzuri\TsfDll` の登録実パス、ロック時は `tsuzuri_tsf-<version>.dll`）で PASS。
+  T-11I-22/23 はアンインストール後に残ったのが `[tsuzuri_tsf.dll ; vcruntime140.dll]` のため FAIL。
+  TSF DLL が explorer.exe にロードされると依存の `vcruntime140.dll` もインストール先からロードされ、
+  uninstall の `Delete "$INSTDIR\vcruntime140*.dll"`（`/REBOOTOK` なし）が失敗して残る。入力発布へ報告（VC ランタイム DLL も `/REBOOTOK` にするよう依頼）。
 
 ##### T-12 自動アップデート E2E の結果 — 2026-12-26
 
