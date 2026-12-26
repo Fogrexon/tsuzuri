@@ -10,6 +10,7 @@
 > （VSCode がランナーに無い）、T-07 は 91 本すべて PASS で欠け 0。
 > **T-09 は JIS 配列（KBD106.DLL）の試験 TSF-19 を追加した 2026-12-26 の再実行で 19 項目中 PASS 19 / FAIL 0 / SKIP 0**（VSCode 1.151.1、run 51923984068、commit 4be3aaf）、詳細は 4.1.4。
 > **T-13（JIS キーボード配列の記号入力）は 4 チェックすべて PASS**（run 51923984068、commit 4be3aaf）。
+> **T-12（自動アップデート）は 11 項目中 PASS 8 / FAIL 3**（2026-12-26、run 51925673340、commit cf5e8d2）。失敗は同梱 TSF DLL が explorer/powershell にロードされているとアップグレードで上書きされず、ロールバックも失敗するため（4.1.7）。
 > **T-10（タスクトレイ常駐・設定画面）は 17 項目中 PASS 17 / FAIL 0 / SKIP 0**（2026-12-25、run 51826852265、commit 5e0016d）、詳細は 4.1.5。
 > **T-11（実モデル: llama.cpp b13712 + 最終 GGUF）は 16 項目中 PASS 16 / FAIL 0 / SKIP 0**（2026-12-25、run 51830627143、commit 23bc770）、詳細は 4.1.6。
 
@@ -47,6 +48,7 @@ session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput
 | T-09 | **TSF TIP 実機 E2E**（`tsuzuri_tsf.dll`） | メモ帳/VSCode/Edge | 可 | 登録・言語プロファイル設定後に TIP がアプリへロードされ、確定・Esc 取消・候補選択・候補表示・学習辞書が実機で成立する |
 | T-10 | **タスクトレイ常駐・設定画面** | デスクトップ常駐 | 可 | `--settings` の画面表示・設定の保存/再読込/キャンセル、既定値なし・リモート送信注意の表示、トレイ登録・メニュー・モード切替・設定起動・終了が実機で成立する |
 | T-11 | **実モデル E2E**（llama.cpp + 最終 GGUF） | 検証エディタ／メモ帳 | 可（opt-in） | 固定版の llama-server.exe と最終 GGUF を SHA-256 検証して取得し、サイドカー有効の tsuzuri-win で実モデル変換（nihongo→日本語、ashita→明日）・/metrics 増加・TSF 経由の実モデル変換が成立する。同梱インストーラ経由（T-11I）も別途検証 |
+| T-12 | **自動アップデート E2E** | インストール済みアプリ／TSF | 可（必須ゲート） | 旧→新の自己更新（署名・SHA-256 検証）、設定・学習辞書の保持、更新後の TSF 変換、ロールバック drill、auto_apply の挙動が成立する |
 | T-13 | **JIS キーボード配列の記号入力** | 検証エディタ／メモ帳（TSF） | 可 | US 配列のベースライン（`@` `_`）に加え、KBD106.DLL の JIS 配列で `_ @ [ ] : ; - ^ \` が `_@「」:;ー^\` と崩れずに確定し、JIS でもローマ字変換ができる |
 
 T-01〜T-06, T-08, T-09 は SPEC 5.1 / 3.3 の受け入れ確認。T-07 が本計画の追加項目（SPEC 5.3）。
@@ -400,6 +402,38 @@ GitHub API（private Release、`${{ github.token }}`）から資産を取得し�
 - アンインストールで `tsuzuri_tsf.dll` が explorer.exe / powershell.exe 等にロードされていると
   `Delete` が失敗して DLL が残る（2026-12-26 実測。入力発布へ修正依頼済み）。
 
+
+### 2.14 T-12 自動アップデート E2E の手順
+
+`windows-acceptance.yml` の `update` ジョブ（**必須ゲート**、`run_*` 入力ではスキップされない）が実行する。
+旧版（0.3.0）と新版（0.3.1）のインストーラを CI でビルドし、テスト用 Ed25519 鍵で署名した
+`latest.json` / `latest.json.sig` をローカル HTTP サーバで配信して、アプリの updater を通しで検証する。
+
+1. 旧版・新版・壊した版（NSIS で exit 1 にするだけの exe）のインストーラを用意し、`updater_e2e_sign.py keygen` で
+   使い捨て Ed25519 鍵を作る。`manifest` サブコマンドで installer の SHA-256・size・signature と
+   `latest.json.sig` を生成する（本番の署名鍵は使わない）。
+2. 旧版を `/S` でインストールし、`%APPDATA%\tsuzuri\tsuzuri.toml` に `[update] auto_check=true, auto_apply=false,
+   manifest_url=http://127.0.0.1:18081/update-new/latest.json, public_key_override=<テスト公開鍵>` を追記。
+3. 旧版アプリを起動し、バックグラウンド確認（起動 3 秒後）が新版を見つける（ログ `new verified Tsuzuri update available`）が、
+   `auto_apply=false` のためインストール版は旧版のままであることを確認。TSF で `nihongo`→日本語 を確定し
+   `learning.json` を作る（更新前の状態）。
+4. トレイの `WM_COMMAND 1006`（「v0.3.1 に更新...」）で手動適用 → 署名・SHA-256 検証、ヘルパー経由の `/S`、
+   新版の起動を確認。インストール版 0.3.1、exe の SHA-256 が新版ビルドと一致、設定・学習辞書のハッシュ不変、
+   新版アプリで TSF `nihongo`→日本語・`ashita`→明日 を確認。
+5. ロールバック drill: `[update] manifest_url` を `update-broken/latest.json`（version 0.3.2、壊した installer）に
+   変えてアプリを再起動 → 確認 → `WM_COMMAND 1006` → インストーラ exit 1 → ヘルパーがロールバックし
+   「Tsuzuri アップデート失敗（ロールバック）」ダイアログを出す。ダイアログを OK で閉じ、旧版のまま・exe/DLL が
+   戻ること・設定/学習辞書が不変であることを確認。
+6. `auto_apply=true` の確認: 旧版を再インストールし、`[update] auto_apply=true` / 新版マニフェストに設定して起動 →
+   手動操作なしで 0.3.1 に更新されることを確認。
+7. 後片付け: アプリ・HTTP サーバ停止、`uninstall.exe /S`、`%APPDATA%` を退避から復元。
+
+注意:
+- テスト用の鍵・マニフェストは毎回生成する使い捨てで、本番の `TSUZURI_UPDATE_SIGNING_KEY` / 公開鍵は使わない。
+- インストーラのビルドには NSIS（`choco install nsis`）と llama.cpp b13712 / GGUF のダウンロードが必要。
+- 2026-12-26 の初回実行では、TSF DLL が explorer.exe / powershell.exe にロードされていると
+  **アップグレードで `tsuzuri_tsf.dll` が上書きされず旧 DLL のまま残り、ロールバックの DLL コピーも失敗する**ことが判明した（4.1.7）。
+
 ---
 
 ## 3. 自動化
@@ -418,6 +452,8 @@ GitHub API（private Release、`${{ github.token }}`）から資産を取得し�
 | `tools/win/acceptance/Invoke-TraySettingsE2E.ps1` | T-10 トレイ常駐・設定画面 E2E（`--settings` の画面・保存/再読込/キャンセル、トレイ登録・メニュー・モード切替・設定起動・終了） |
 | `tools/win/acceptance/Invoke-RealModelE2E.ps1` | T-11 実モデル E2E（手動取得経路: サイドカー有効の tsuzuri-win で実 llama-server + 最終 GGUF を変換、/metrics・/v1/models・子プロセス・速度・トレイ終了、TSF 経由の実モデル変換も確認） |
 | `tools/win/acceptance/Invoke-InstallerRealModelE2E.ps1` | T-11 インストーラ経路 E2E（T-11I）: 同梱インストーラ v0.3.0 を /S で入れ、--config なし・TSUZURI_* なしで tsuzuri-win と TSF の実モデル変換、/metrics、30 字 p95、アップグレードで設定保持、アンインストールで同梱物削除・%APPDATA% 保持を確認 |
+| `tools/win/acceptance/Invoke-UpdaterE2E.ps1` | T-12 自動アップデート E2E（署名マニフェスト、手動適用、保持、TSF 変換、ロールバック drill、auto_apply） |
+| `tools/win/acceptance/updater_e2e_sign.py` | T-12 用の使い捨て Ed25519 鍵生成と署名マニフェスト（latest.json / latest.json.sig）生成 |
 | `tools/win/acceptance/README.md` | 受入テストの実行手順 |
 
 CI ワークフロー `.github/workflows/windows-acceptance.yml`（`workflow_dispatch`）で上記を実行する
@@ -712,6 +748,32 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   変換自体は成功）、run 51921016475 で 22/23（アンインストールが一時的に成功し、TSF モジュール確認を修正済み）。
   不安定だったのは TSF モジュールパス確認のタイミングと DLL ロック。前者はテスト側で変換後に再確認するよう修正した。
 
+##### T-12 自動アップデート E2E の結果 — 2026-12-26
+
+- 実行: `windows-acceptance` workflow の `update` ジョブ（必須ゲート）
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51925673340
+- 実行 commit: `cf5e8d2`（テスト: `64a04bc` / `fb95c5c`）
+- 旧版 0.3.0 → 新版 0.3.1（テスト用にビルド）、壊した版 0.3.2（exit 1）、テスト用 Ed25519 鍵で署名
+- 結果: **11 項目中 PASS 8 / FAIL 3 / SKIP 0**
+
+| ID | 合否 | 実測 |
+|---|---|---|
+| T-12-01 | PASS | 3 インストーラ・署名ヘルパー・管理者権限 |
+| T-12-02 | PASS | ローカル HTTP サーバで latest.json / latest.json.sig が 200 |
+| T-12-03 | PASS | 旧版 0.3.0 の `/S` インストール exit 0、tsuzuri.toml 生成 |
+| T-12-04 | PASS | 既定（auto_check=true / auto_apply=false）で新版を検出（ログ）するが自動適用しない（0.3.0 のまま・アプリ生存） |
+| T-12-05 | PASS | 更新前に TSF で nihongo→日本語、learning.json 作成 |
+| T-12-06 | **FAIL** | 手動適用で 0.3.1 へ更新・新版起動・exe SHA-256 一致・設定/学習辞書保持は PASS。**ただし `tsuzuri_tsf.dll` の SHA-256 が新版（c07d9967…）ではなく旧 DLL（204c9f96…）のまま**（TSF DLL が explorer/powershell にロードされ上書き失敗） |
+| T-12-07 | PASS | config / learning.json のハッシュ不変 |
+| T-12-08 | PASS | 更新後も TSF で nihongo→日本語、ashita→明日（旧 TSF DLL でも変換は動く） |
+| T-12-09 | **FAIL** | ロールバック drill: 壊した版で exit 1 → ロールバックダイアログは出たが「**ロールバックにも失敗しました: 昇格ロールバックが終了コード 1 で失敗しました**」。原因は `tsuzuri_tsf.dll` のコピー失敗（ロード中）。exe は 0.3.1 のまま、設定/学習辞書は不変、アプリは再起動されず |
+| T-12-10 | PASS | auto_apply=true で手動操作なしに 0.3.0 → 0.3.1 へ自動更新 |
+| T-12-11 | **FAIL** | 後片付け: アンインストール後も `%ProgramFiles%\Tsuzuri`（tsuzuri_tsf.dll）が残る（T-11I-22 と同じ原因） |
+
+補足: 失敗 3 件はすべて **TSF DLL が explorer.exe / powershell.exe にロードされている状態でのファイル置換** に起因する
+（アンインストール残骸・アップグレードで DLL が旧版のまま・ロールバックの DLL コピー失敗）。入力発布（インストーラ）と
+入力実装（updater のヘルスチェック）へ報告する。テスト用の署名鍵は使い捨てで、本番鍵は使っていない。
+
 #### 4.1.7 未実施・残る制約
 
 - **VSCode**: T-09（TSF）はポータブル VSCode 1.151.1 で実施済み（4.1.4）。T-05（低レベルフックの tsuzuri-win）の VSCode は未実施（テスト用エディタ・メモ帳・Edge で確認）。
@@ -736,6 +798,10 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - T-11I: アンインストールで `tsuzuri_tsf.dll` が explorer/powershell にロードされていると残る（入力発布へ修正依頼中、4.1.6 参照）。
   同梱インストーラの v0.3.0 のみを検証（他バージョンのアップグレード経路は未実施）。30 字 p95 は参考値で目標 300ms 未達。
   テストは `real-model` ジョブ（opt-in）内で実行される。
+- T-12: 旧版 0.3.0 / 新版 0.3.1 はテスト用にビルドしたもの（公開 Release の 0.3.0 には updater が入っていないため）。
+  署名はテスト用 Ed25519 鍵（`public_key_override`）で検証し、本番公開鍵での実更新は未実施。
+  テスト用 manifest / installer はローカル HTTP サーバで配信。UAC はランナーが昇格済みのためプロンプトなしで実行された
+  （UAC 対話の実機確認は未実施）。TSF DLL のロックに起因する 3 件の FAIL は上記のとおり未解決（入力発布/入力実装へ報告）。
 
 ### 4.2 Linux 上の自己試験（2026-12-24）
 
