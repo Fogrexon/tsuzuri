@@ -4,6 +4,8 @@
 name: llama-bench-tmp
 
 on:
+  push:
+    branches: [ci/llama-bench]
   workflow_dispatch:
 
 permissions:
