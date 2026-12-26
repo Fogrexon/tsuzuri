@@ -509,6 +509,49 @@ jobs:
           if (-not (Test-Path -LiteralPath $exe)) { throw 'Code.exe not found in zip' }
           "VSCODE_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Keyboard layout probe (temporary diagnostic)
+        shell: pwsh
+        run: |
+          try {
+            $p = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\i8042prt\Parameters' -ErrorAction Stop
+            "i8042 LayerDriver JPN=" + $p.'LayerDriver JPN' + " LayerDriver KOR=" + $p.'LayerDriver KOR'
+          } catch { "i8042 err: $_" }
+          $kl = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411'
+          "klid00000411 LayoutFile=" + $kl.'Layout File'
+          $src = @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class KbdProbe3 {
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayoutW(string id, uint flags);
+            [DllImport("user32.dll")] public static extern uint MapVirtualKeyExW(uint code, uint type, IntPtr hkl);
+            [DllImport("user32.dll", SetLastError=true)] public static extern int ToUnicodeEx(uint vk, uint scan, IntPtr ks, IntPtr buf, int cch, uint flags, IntPtr hkl);
+            public static string Probe(IntPtr hkl, uint vk, bool shift) {
+              IntPtr ks = Marshal.AllocHGlobal(256); IntPtr buf = Marshal.AllocHGlobal(16);
+              try {
+                for (int i = 0; i < 256; i++) Marshal.WriteByte(ks, i, 0);
+                if (shift) { Marshal.WriteByte(ks, 0x10, 0x80); Marshal.WriteByte(ks, 0xA0, 0x80); }
+                uint scan = MapVirtualKeyExW(vk, 0, hkl);
+                int ret = ToUnicodeEx(vk, scan, ks, buf, 8, 4, hkl);
+                char[] chars = new char[8];
+                if (ret > 0) Marshal.Copy(buf, chars, 0, Math.Min(ret, 8));
+                string r = ret < 0 ? "dead" : (ret == 0 ? "none" : new string(chars, 0, Math.Min(ret, 8)));
+                return "vk=0x" + vk.ToString("X2") + " scan=0x" + scan.ToString("X2") + " sh=" + shift + " -> [" + r + "]";
+              } finally { Marshal.FreeHGlobal(ks); Marshal.FreeHGlobal(buf); }
+            }
+          }
+          '@
+          Add-Type -TypeDefinition $src
+          $us = [KbdProbe3]::LoadKeyboardLayoutW('00000409', 1)
+          $uk = [KbdProbe3]::LoadKeyboardLayoutW('00000809', 1)
+          $jp = [KbdProbe3]::LoadKeyboardLayoutW('00000411', 1)
+          "hkl us=0x{0:X} uk=0x{1:X} jp=0x{2:X}" -f $us.ToInt64(), $uk.ToInt64(), $jp.ToInt64()
+          foreach ($vk in 0x32, 0xDE, 0xBA, 0xBC, 0xBD, 0xBF) {
+            "US " + [KbdProbe3]::Probe($us, [uint32]$vk, $true)
+            "UK " + [KbdProbe3]::Probe($uk, [uint32]$vk, $true)
+            "JP " + [KbdProbe3]::Probe($jp, [uint32]$vk, $true)
+          }
+          exit 0
+
       - name: TSF E2E（登録→言語プロファイル→メモ帳/Edge/VSCode で打鍵→学習辞書）
         shell: pwsh
         run: |
