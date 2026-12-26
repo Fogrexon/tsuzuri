@@ -9,7 +9,7 @@ CI では `.github/workflows/windows-acceptance.yml`（workflow_dispatch）が `
 | `Invoke-TsuzuriAcceptance.ps1` | T-01〜T-06・T-08。tsuzuri-win を注入受理モードで起動し、テスト用エディタ／メモ帳／Edge に打鍵して確定文字列と stderr（候補・RAW・`[? cost=]`）を検証する |
 | `Invoke-T07KeyDrop.ps1` | T-07 のオーケストレータ。IME の起動・停止、`--sim` での期待値生成、ハーネス起動、`direct` / `hiragana` / `off-check` の実行、スタブ LLM の起動・停止 |
 | `stub_openai_server.py` | T-07 の「変換待ちを挟む」条件用の OpenAI 互換スタブ（stdlib のみ）。遅延 ms を指定でき、プロンプトの「読み: カタカナ」をひらがなに戻して candidates として返す |
-| `Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E。`tsuzuri_tsf.dll` を登録→ja-JP の入力プロファイルに設定→メモ帳/Edge で打鍵し、確定・Esc・候補切替・候補ポップアップ・学習辞書を実測する（PowerShell 5.1 + 対話デスクトップ） |
+| `Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E。`tsuzuri_tsf.dll` を登録→ja-JP の入力プロファイルに設定→メモ帳/Edge/ポータブル VSCode で打鍵し、確定・Esc・候補切替・候補ポップアップ・学習辞書を実測する（PowerShell 5.1 + 対話デスクトップ） |
 | `Invoke-TraySettingsE2E.ps1` | T-10 トレイ常駐・設定画面 E2E。`--settings` のウィンドウ・コントロール・未設定時初期値・注意書き・保存→TOML 反映→再読込→キャンセル、常駐起動のトレイ登録（`Shell_NotifyIconGetRect`）・メニュー・モード切替・トレイからの設定画面起動・終了を実測する（PowerShell 5.1 + 対話デスクトップ） |
 | `Invoke-RealModelE2E.ps1` | T-11 実モデル E2E。サイドカー有効の tsuzuri-win で実 llama-server.exe + 最終 GGUF を変換（nihongo→日本語、ashita→明日）し、/health・/v1/models・/metrics 増加・子プロセス・反復速度 p50/p95・トレイ終了を確認。TSF 経由の実モデル変換も確認する（PowerShell 5.1 + 対話デスクトップ） |
 
@@ -75,7 +75,7 @@ pwsh -NoProfile -STA -File .\tools\win\acceptance\Invoke-T07KeyDrop.ps1 `
 
 ## T-09 TSF TIP E2E（`Invoke-TsfE2E.ps1`）
 
-TSF の COM DLL `tsuzuri_tsf.dll` を実アプリ（メモ帳・Edge）で使う E2E。低レベルフックの T-01〜T-08 とは
+TSF の COM DLL `tsuzuri_tsf.dll` を実アプリ（メモ帳・Edge・ポータブル VSCode）で使う E2E。低レベルフックの T-01〜T-08 とは
 別物で、`windows-acceptance.yml` の `tsf` ジョブが実行する。
 
 ```powershell
@@ -85,6 +85,10 @@ cargo build -p tsuzuri-tsf --release --locked
 # 実行（Windows PowerShell 5.1 推奨。管理者で）
 powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TsfE2E.ps1 `
     -DllPath .\target\release\tsuzuri_tsf.dll -OutDir .\results\tsf
+
+# VSCode も含める場合はポータブル版 Code.exe を渡す（-SkipVscode で省略可）
+powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TsfE2E.ps1 `
+    -DllPath .\target\release\tsuzuri_tsf.dll -CodeExePath .\VSCode-win32-x64-1.151.1\Code.exe -OutDir .\results\tsf
 ```
 
 やること:
@@ -95,7 +99,10 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TsfE2E.ps1 `
    - `nihongo` + Enter → 日本語 / `Space`→`Down`→`Enter` → にほんご / `Esc`+Enter → nihongo /
      `Esc`×2 → 破棄 / 候補ポップアップの可視ウィンドウ・UIA 差分 / 学習辞書 `%APPDATA%\tsuzuri\learning.json`
 4. Edge をデータ URL（textarea オートフォーカス）で起動して `tenki` + Enter → 天気、DLL ロード確認。
-5. 言語リストを元に戻して `regsvr32 /u /s`（`-KeepRegistered` で残す）。
+5. VSCode（`-CodeExePath` 指定時）をポータブル起動し（一時 `--user-data-dir` / `--extensions-dir`）、
+   Code.exe への DLL ロード、`nihongo` + Enter → 日本語、Space で候補ポップアップ、Space → Down → Enter → にほんご、
+   学習辞書への記録と学習優先、Esc → Enter → 生ローマ字 nihongo を確認（TSF-11/14〜18）。
+6. 言語リストを元に戻して `regsvr32 /u /s`（`-KeepRegistered` で残す）。
 
 結果: `results.json` / `report.md` / `diagnostics.txt` / `tsf-candidates-state.png` / `tsuzuri-learning.json`。
 終了コードは 0=PASS、1=FAIL あり。CI で TSF だけ回すときは `-f run_acceptance=false -f run_tray=false`
@@ -107,7 +114,24 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TsfE2E.ps1 `
 - 学習辞書は共有される。`nihongo` を一度 `にほんご` で確定すると以後 `nihongo`+Enter は `にほんご` が優先される
   （TSF-12）。Edge のテストは学習の影響を受けない語（`tenki`）を使う。
 - 候補ポップアップは可視ウィンドウ（EnumWindows）またはアプリの UIA サブツリーで観測できなければ FAIL。
-- 最新の結果は `docs/TESTS.md` 4.1.4（2026-12-25、run 51822899342、commit 89c367d、候補ポップアップ実装 `ad74dc4` 後: PASS 12 / FAIL 0 / SKIP 1）。
+- 最新の結果は `docs/TESTS.md` 4.1.4（2026-12-26、run 51913566090、commit 811483b、ポータブル VSCode 1.151.1 追加後: PASS 18 / FAIL 0 / SKIP 0）。
+
+### VSCode ポータブル版（TSF-11/14〜18）
+
+ランナーに VSCode が無いため、固定版のポータブル zip を CI で取得して使う（tsf ジョブ）。
+
+| 項目 | 値 |
+|---|---|
+| バージョン | **1.151.1 stable**（`product.json` commit `5333c1dd678257d8b3d71cbd683e0923ad2d3d0d`） |
+| 取得元 | `https://update.code.visualstudio.com/1.151.1/win32-x64-archive/stable`（364,487,471 bytes） |
+| zip SHA-256 | `4e6ab3d7468ea9c0aeb743c81a38af44031605be9e410f62d6f830ed5e46d75a` |
+| 展開 | zip を展開すると `Code.exe` が直下にある（`Expand-Archive`） |
+| 起動 | `Code.exe --user-data-dir <temp> --extensions-dir <temp> --new-window --disable-workspace-trust --skip-welcome --skip-release-notes --disable-gpu --locale=en <file>` |
+
+- テストは `Code.exe` プロセスに `tsuzuri_tsf.dll` がロードされたことを確認し、テキストは Ctrl+A→Ctrl+C の
+  クリップボードで読む（VSCode は Win32 Edit ではないため）。
+- 候補ポップアップは Space 前後の可視トップレベルウィンドウ差分（`TsuzuriTsfCandidatePopup`）で観測する。
+- 学習辞書は VSCode フェーズの前に消して独立させる（メモ帳・Edge の学習を持ち越さない）。
 
 ## T-10 タスクトレイ常駐・設定画面 E2E（`Invoke-TraySettingsE2E.ps1`）
 

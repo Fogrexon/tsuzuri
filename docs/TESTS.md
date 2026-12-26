@@ -8,7 +8,7 @@
 > **実施状況（2026-12-25 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
 > T-01〜T-08（低レベルフック）と T-09（TSF TIP）を実施した。T-01〜T-08 は受入テスト 67 項目中 PASS 66 / FAIL 0 / SKIP 1
 > （VSCode がランナーに無い）、T-07 は 91 本すべて PASS で欠け 0。
-> **T-09 は候補ポップアップ UI 追加後の再実行で 13 項目中 PASS 12 / FAIL 0 / SKIP 1（VSCode）**、詳細は 4.1.4。
+> **T-09 はポータブル VSCode を追加した 2026-12-26 の再実行で 18 項目中 PASS 18 / FAIL 0 / SKIP 0**（VSCode 1.151.1、run 51913566090、commit 811483b）、詳細は 4.1.4。
 > **T-10（タスクトレイ常駐・設定画面）は 17 項目中 PASS 17 / FAIL 0 / SKIP 0**（2026-12-25、run 51826852265、commit 5e0016d）、詳細は 4.1.5。
 > **T-11（実モデル: llama.cpp b13712 + 最終 GGUF）は 16 項目中 PASS 16 / FAIL 0 / SKIP 0**（2026-12-25、run 51830627143、commit 23bc770）、詳細は 4.1.6。
 
@@ -256,14 +256,15 @@ powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 
    `tsuzuri_tsf.dll` がロードされていることを確認する（＝ TIP がそのプロセスで有効）。
 4. `SendInput`（仮想キー）でローマ字を打鍵し、確定は **WM_GETTEXT（Edit コントロールの文字列）と
    Ctrl+A→Ctrl+C のクリップボード**の両方で読む（構成中の文字は Edit に入らないため、判定は確定後に行う）。
-5. 判定項目（TSF-01〜TSF-13、`report.md` 参照）:
+5. 判定項目（TSF-01〜TSF-18、`report.md` 参照）:
    - 登録 / 言語プロファイル設定 / アプリへの DLL ロード
-   - `nihongo` + Enter → **日本語**（メモ帳・Edge）
+   - `nihongo` + Enter → **日本語**（メモ帳・Edge・VSCode）
    - Space → Down → Enter → 2 番目の候補 **にほんご**（候補切替がコアで動く）
    - Esc → Enter → 取消で生ローマ字 **nihongo** / Esc ×2 → 入力破棄
    - **候補ポップアップの可視化**: Space の前後で、可視トップレベルウィンドウ（EnumWindows）と
      アプリの UIA サブツリーを比較し、候補 UI が新たに現れるか（＋スクリーンショットを保存）
    - 学習辞書 `%APPDATA%\tsuzuri\learning.json` に `nihongo → 日本語` が記録され、再入力で優先される
+   - **VSCode**（`-CodeExePath` にポータブル版 `Code.exe` を渡した場合）: Code.exe への DLL ロード、`nihongo` + Enter → 日本語、Space で候補ポップアップ、Space → Down → Enter → にほんご、学習辞書への記録と学習優先、Esc → Enter → 生ローマ字 nihongo。VSCode フェーズの前後に学習辞書をリセットし、`--user-data-dir` / `--extensions-dir` を一時フォルダにして独立性を保つ。
 6. 終了時に言語リストを元に戻し `regsvr32 /u /s` で登録解除する（`-KeepRegistered` で残す）。
 
 注意:
@@ -369,7 +370,7 @@ Windows 実機の変換を確かめる。`windows-acceptance.yml` の `real-mode
 | `tools/win/acceptance/Invoke-TsuzuriAcceptance.ps1` | T-01〜T-06・T-08 の自動実行（エディタ／メモ帳／Edge、stderr の候補・RAW・`[? cost=]` を検証） |
 | `tools/win/acceptance/Invoke-T07KeyDrop.ps1` | T-07 のオーケストレータ（IME 起動・停止、`--sim` で期待値生成、direct/hiragana/off-check、スタブ起動） |
 | `tools/win/acceptance/stub_openai_server.py` | T-07 の LLM 変換待ち条件用 OpenAI 互換スタブ（遅延 ms 指定、読みをそのまま返す） |
-| `tools/win/acceptance/Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E（regsvr32、言語プロファイル、メモ帳/Edge 打鍵、候補 UI 観測、学習辞書、後片付け） |
+| `tools/win/acceptance/Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E（regsvr32、言語プロファイル、メモ帳/Edge/ポータブル VSCode 打鍵、候補 UI 観測、学習辞書、後片付け） |
 | `tools/win/acceptance/Invoke-TraySettingsE2E.ps1` | T-10 トレイ常駐・設定画面 E2E（`--settings` の画面・保存/再読込/キャンセル、トレイ登録・メニュー・モード切替・設定起動・終了） |
 | `tools/win/acceptance/Invoke-RealModelE2E.ps1` | T-11 実モデル E2E（サイドカー有効の tsuzuri-win で実 llama-server + 最終 GGUF を変換、/metrics・/v1/models・子プロセス・速度・トレイ終了、TSF 経由の実モデル変換も確認） |
 | `tools/win/acceptance/README.md` | 受入テストの実行手順 |
@@ -448,6 +449,38 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
    - T-04「Esc 2 回後の Enter は何も出さない」が、空になった後の Enter 素通し（改行）を誤判定 → 破棄直後の空欄と変換後非混入を判定（`e05c7f6`）。
 
 #### 4.1.4 T-09 TSF TIP E2E の結果 — 2026-12-24（初回）/ 2026-12-25（候補ポップアップ追加後）
+
+##### 2026-12-26（ポータブル VSCode 追加後）— PASS 18 / FAIL 0 / SKIP 0
+
+- 実行: `windows-acceptance` workflow の `tsf` ジョブ（`run_acceptance=false -f run_tray=false`）
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51913566090
+- 実行 commit: `811483b`（テスト側の変更のみ。製品コードは `89c367d` のまま）
+- 環境: Windows Server 2025 Datacenter Build 26100（`windows-latest`）、session 2、runneradmin（admin）、PowerShell 5.1.26100、1024x768
+- VSCode: **1.151.1 stable**（ポータブル zip、`https://update.code.visualstudio.com/1.151.1/win32-x64-archive/stable`、
+  364,487,471 bytes、zip SHA-256 `4e6ab3d7468ea9c0aeb743c81a38af44031605be9e410f62d6f830ed5e46d75a`。
+  `product.json` の commit は `5333c1dd678257d8b3d71cbd683e0923ad2d3d0d`）
+- 生ログ: 上記 run の artifact `windows-tsf-results`（`report.md` / `results.json` / `diagnostics.txt` /
+  `tsf-vscode-candidates.png` / `tsf-vscode-converted.png` / `tsuzuri-vscode-learning.json` 等）
+- 結果: **18 項目中 PASS 18 / FAIL 0 / SKIP 0**（TSF-01〜TSF-10, TSF-12, TSF-13 は従来どおり PASS、TSF-11 は VSCode で PASS、TSF-14〜18 を追加）
+
+| ID | 合否 | 実測 |
+|---|---|---|
+| TSF-11 | PASS | VSCode（ポータブル 1.151.1）: Code.exe に `tsuzuri_tsf.dll` ロード、`nihongo` + Enter → **日本語**（クリップボード）。タイトル `tsf-vscode-editor.txt - Visual Studio Code` |
+| TSF-14 | PASS | VSCode: Space 変換で新規可視ウィンドウ 1 個 `TsuzuriTsfCandidatePopup`、タイトル `Tsuzuri: 1:日本語 2:にほんご 3:ニホンゴ` |
+| TSF-15 | PASS | VSCode: Space → Down → Enter → **にほんご** |
+| TSF-16 | PASS | VSCode での確定が `%APPDATA%\tsuzuri\learning.json` に記録（`entries.nihongo` に 日本語 と にほんご） |
+| TSF-17 | PASS | VSCode: 学習後の `nihongo` + Enter → **にほんご**（学習優先） |
+| TSF-18 | PASS | VSCode: `nihongo` + Esc + Enter → **nihongo**（取消で生ローマ字） |
+
+補足:
+- VSCode はポータブル版を CI で取得（SHA-256 検証）し、`--user-data-dir` / `--extensions-dir` を一時フォルダ、
+  `--disable-workspace-trust --skip-welcome --skip-release-notes --disable-gpu --locale=en` で起動した。
+  テキストは Ctrl+A→Ctrl+C のクリップボードで読んだ（Win32 Edit ではないため）。
+- スクリーンショット `tsf-vscode-candidates.png` で、VSCode のエディタにインライン構成文字「あ にほんご」と
+  候補ポップアップ（1. 日本語 [学習] / 2. にほんご [dummy] / 3. ニホンゴ [dummy]）が描画されていることを確認。
+- VSCode フェーズの前に学習辞書を消して独立させた（メモ帳・Edge の学習結果は VSCode に持ち越さない）。
+- **VSCode で TSF は動作した**（Electron の Chromium が TSF 経由の入力・候補ポップアップ・確定・取消を受け取った）。
+  T-05（低レベルフックの tsuzuri-win を VSCode で）は未実施のまま（T-05 は別テスト）。
 
 ##### 2026-12-25（候補ポップアップ `ad74dc4` 追加後）— PASS 12 / FAIL 0 / SKIP 1
 
@@ -599,14 +632,15 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 
 #### 4.1.7 未実施・残る制約
 
-- **VSCode**: ランナーに `code` が無く未実施（テスト用エディタ・メモ帳・Edge で確認）。
+- **VSCode**: T-09（TSF）はポータブル VSCode 1.151.1 で実施済み（4.1.4）。T-05（低レベルフックの tsuzuri-win）の VSCode は未実施（テスト用エディタ・メモ帳・Edge で確認）。
 - **実モデル（llama.cpp サイドカー）での T-07**: 未実施（OpenAI 互換スタブで代用）。
 - **T-07 バースト（間隔 0）**: 合否対象外の補助条件。今回未実施。
 - 管理者権限の対象ウィンドウ、Windows IME オン状態、画面ロック中: 未実施（2.9 の対象外）。
 - 実行環境は Windows Server 系ランナー（`windows-latest`）の 1024x768 デスクトップ。Windows 11 デスクトップそのもの・Win11 版 Notepad では未確認。
-- TSF: VSCode はランナーに無く未実施（TSF-11 SKIP）。候補ポップアップは `ad74dc4` で実装後、TSF-08 PASS を
-  実測確認済み（4.1.4）。言語バー UI の手動操作・既定以外の言語構成・リモートモデル（`local-llm`）での TSF 入力・
-  ポップアップの非アクティブ化/キャレット追従の目視は未実施。
+- TSF: VSCode はポータブル 1.151.1 で TSF-11/14〜18 を実測 PASS（4.1.4）。候補ポップアップは `ad74dc4` で実装後、
+  TSF-08 PASS を実測確認済み。言語バー UI の手動操作・既定以外の言語構成・リモートモデル（`local-llm`）での
+  TSF 入力・ポップアップの非アクティブ化/キャレット追従の目視は未実施。VSCode はポータブル版の一時プロファイル
+  での確認であり、インストール版・拡張機能ありの環境・Win11 実デスクトップは未確認。
 - T-10: 設定値はダミー値と `.invalid` のリモート URL で、実際の LLM エンドポイントへの送信・サイドカー起動は
   行っていない。設定保存・再起動後に新設定が入力動作へ反映されること（エンジン切替・サイドカー起動）は未検証
   （画面表示と再保存での保持まで）。トレイメニューは実マウスではなくコールバックメッセージ／`WM_COMMAND` で
