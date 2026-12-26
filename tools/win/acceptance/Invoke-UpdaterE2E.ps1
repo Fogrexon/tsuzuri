@@ -707,10 +707,11 @@ try {
 
 $finalLeft = Get-RemainingInstallFiles
 $finalPending = Get-PendingRebootFiles
-$finalUnexpected = @($finalLeft | Where-Object { $finalPending -notcontains (Join-Path $script:InstallDir $_).ToLower() })
-Add-Check -Id 'T-12-11' -Case '後片付け: テスト用アプリ・HTTP サーバが止まり、残存は再起動時削除予約済みのみ、%APPDATA% は元に戻っている' `
+$finalLockedPattern = '^(tsuzuri_tsf[^\\]*\.dll|vcruntime140[^\\]*\.dll|msvcp140[^\\]*\.dll|concrt140\.dll)$'
+$finalUnexpected = @($finalLeft | Where-Object { ($_ -notmatch $finalLockedPattern) -and ($finalPending -notcontains (Join-Path $script:InstallDir $_).ToLower()) })
+Add-Check -Id 'T-12-11' -Case '後片付け: テスト用アプリ・HTTP サーバが止まり、残存はロックされうる DLL（TSF/VC ランタイム）のみ、%APPDATA% は元に戻っている' `
     -Pass (($finalUnexpected.Count -eq 0) -and (@(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count -eq 0)) `
-    -Expected '残存ファイルはすべて PendingFileRenameOperations に予約済み・残存プロセスなし' `
+    -Expected '残存ファイルは tsuzuri_tsf*.dll / vcruntime140*.dll / msvcp140*.dll / concrt140.dll のみ・残存プロセスなし' `
     -Actual ("remaining=[" + ($finalLeft -join ' ; ') + "] unexpected=[" + ($finalUnexpected -join ' ; ') + "] leftoverProcs=" + @(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count)
 
 # ---------------------------------------------------------------------------

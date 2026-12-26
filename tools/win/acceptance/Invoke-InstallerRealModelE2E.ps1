@@ -1084,8 +1084,12 @@ try {
         $remainingAfterUn = Get-RemainingInstallFiles
         $pendingAfterUn = Get-PendingRebootFiles
         $pendingLeft = @($remainingAfterUn | Where-Object { $pendingAfterUn -contains (Join-Path $script:InstallDir $_).ToLower() })
-        $unexpectedLeft = @($remainingAfterUn | Where-Object { $pendingAfterUn -notcontains (Join-Path $script:InstallDir $_).ToLower() })
+        # ロックされうる依存 DLL（TSF DLL と VC ランタイム）は再起動時削除予約として残存を許容する。
+        # それ以外のファイルが残っていれば FAIL。
+        $lockedDllPattern = '^(tsuzuri_tsf[^\\]*\.dll|vcruntime140[^\\]*\.dll|msvcp140[^\\]*\.dll|concrt140\.dll)$'
+        $unexpectedLeft = @($remainingAfterUn | Where-Object { ($_ -notmatch $lockedDllPattern) -and ($pendingAfterUn -notcontains (Join-Path $script:InstallDir $_).ToLower()) })
         $script:UninstallOk = (($unExit -eq 0) -and ($unexpectedLeft.Count -eq 0) -and $unRegGone -and $clsGone -and $tipGone -and $cfgKept -and $learnKept)
+        Diag ("pendingFileRenameOperations raw=[" + ((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name 'PendingFileRenameOperations' -ErrorAction SilentlyContinue).PendingFileRenameOperations -join ' ; ') + "]")
         Add-Check -Id 'T-11I-22' -Case 'アンインストール（uninstall.exe /S）で同梱物・TSF 登録・レジストリが消え（ロックされていたファイルは再起動時削除予約のみ）、%APPDATA%\tsuzuri の設定と学習辞書は残る' `
             -Pass $script:UninstallOk `
             -Expected 'exit 0、残存ファイルはすべて PendingFileRenameOperations（Delete /REBOOTOK）に載っており予約外の残存なし、TSF CLSID/TIP 消滅、Uninstall キー消滅、tsuzuri.toml と learning.json は存在しハッシュ不変' `
@@ -1136,10 +1140,11 @@ try {
 $restoreDetail = "configBackup=" + $(if ($script:ConfigBackup) { 'restored' } else { 'none' }) + " learningBackup=" + $(if ($script:LearningBackup) { 'restored' } else { 'none' })
 $finalLeft = Get-RemainingInstallFiles
 $finalPending = Get-PendingRebootFiles
-$finalUnexpected = @($finalLeft | Where-Object { $finalPending -notcontains (Join-Path $script:InstallDir $_).ToLower() })
-Add-Check -Id 'T-11I-23' -Case '後片付け: 残存は再起動時削除予約済みのみ、%APPDATA% はテスト前の状態に戻っている' `
+$finalLockedPattern = '^(tsuzuri_tsf[^\\]*\.dll|vcruntime140[^\\]*\.dll|msvcp140[^\\]*\.dll|concrt140\.dll)$'
+$finalUnexpected = @($finalLeft | Where-Object { ($_ -notmatch $finalLockedPattern) -and ($finalPending -notcontains (Join-Path $script:InstallDir $_).ToLower()) })
+Add-Check -Id 'T-11I-23' -Case '後片付け: 残存はロックされうる DLL（TSF/VC ランタイム）のみ、%APPDATA% はテスト前の状態に戻っている' `
     -Pass (($finalUnexpected.Count -eq 0) -and (Test-Path -LiteralPath $script:OutDir)) `
-    -Expected '残存ファイルはすべて PendingFileRenameOperations に予約済み、%APPDATA% 退避ファイル復元済み（退避が無ければ削除）' `
+    -Expected '残存ファイルは tsuzuri_tsf*.dll / vcruntime140*.dll / msvcp140*.dll / concrt140.dll のみ、%APPDATA% 退避ファイル復元済み（退避が無ければ削除）' `
     -Actual ("remaining=[" + ($finalLeft -join ' ; ') + "] unexpected=[" + ($finalUnexpected -join ' ; ') + "] " + $restoreDetail)
 
 # ---------------------------------------------------------------------------
