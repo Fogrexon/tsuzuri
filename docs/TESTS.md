@@ -359,6 +359,47 @@ Windows 実機の変換を確かめる。`windows-acceptance.yml` の `real-mode
 - CPU ランナーの速度は参考値（合否は機能面中心）。実モデルの広範な変換品質・速度評価は本項目の対象外。
 - 秘密鍵/API キーは使わない。GITHUB_TOKEN は標準の `${{ github.token }}`（contents: read）のみでログへ出さない。
 
+
+### 2.13 T-11 インストーラ経路（T-11I）の手順
+
+自己完結インストーラ（`Tsuzuri-Setup-0.3.0.exe`、108,119,594 bytes、SHA-256
+`1dfdedb34a89f0e224b4ff038f227cd471bbecf0c908251a8ef4bb9af3d9e0a5`）を実機で入れ、
+手動設定なしで同梱の `llama-server.exe` + 最終 GGUF が動くことを確認する。
+`windows-acceptance.yml` の `real-model` ジョブ（`run_real_model=true`）で、
+GitHub API（private Release、`${{ github.token }}`）から資産を取得して実行する。
+
+1. 前提: 管理者権限、既存の `tsuzuri-win` / `llama-server` なし。`%APPDATA%\tsuzuri\tsuzuri.toml` と
+   `learning.json` を退避して削除（終了時に復元）。既存インストールがあればアンインストール。
+2. `Tsuzuri-Setup-0.3.0.exe /S` を実行し exit 0 を確認（マシン単位で `%ProgramFiles%\Tsuzuri`、HKLM 登録、TSF DLL 登録）。
+3. 同梱物（`tsuzuri-win.exe` / `tsuzuri_tsf.dll` / `llama-server.exe` / DLL / VC++ ランタイム / `models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` /
+   ドキュメント・ライセンス）の存在、GGUF のサイズ 98,973,216 bytes と SHA-256、`llama-server.exe` の SHA-256
+   `f73f616139e260b58e1d66f5621f739fb866d039e986bc04aed04d8eaa54bf42` を確認。
+4. 初回に生成される `%APPDATA%\tsuzuri\tsuzuri.toml` の内容を確認:
+   `[engine] model = "zenz-v3.2-small-tsuzuri-typo"`, `prompt_format = "jinen_zenz"`,
+   `endpoint = "http://127.0.0.1:18080"`, `timeout_ms = 30000`、
+   `[sidecar] enabled = true`, `binary_path = '<install>\llama-server.exe'`, `model_path = '<install>\models\...gguf'`,
+   `model_sha256`, `host = "127.0.0.1"`, `port = 18080`, `extra_args = ["--ctx-size","512","--metrics","--no-webui","-t","4"]`,
+   `startup_timeout_ms = 120000`。
+5. インストール済み `tsuzuri-win.exe` を `--config` なし・`TSUZURI_*` 環境変数なしで起動（テスト用に
+   `--test-accept-injected --test-trace-log` のみ付与）し、`/health` 200、子 `llama-server.exe` が
+   インストール先の exe とモデルで起動（`/v1/models` の `n_vocab=6000`）、`engine="LocalLlama"` を確認。
+6. 検証エディタで `nihongo` + Enter → **日本語**、`ashita` + Enter → **明日**、`/metrics` の
+   `prompt_tokens_total` / `n_decode_total` 増加、反復 p50/p95、30 字（カタカナ 30 字）の
+   `/v1/completions` 応答 p50/p95（参考値、300ms 目標は合否条件にしない）を記録。
+7. 同じ生成設定・同梱 TSF DLL で、メモ帳の TSF 経由 `nihongo`→日本語、`ashita`→明日、`learning.json` への記録を確認。
+8. トレイ終了（`WM_COMMAND 1004`）で exit 0・子 `llama-server.exe` 終了・ポート 18080 閉鎖を確認。
+9. アップグレード: 設定に印（`# sentinel-t11i-upgrade`）を付け、同じインストーラを `/S` で再実行 →
+   exit 0、設定・学習辞書のハッシュ不変、TSF 再登録、DisplayVersion 0.3.0。
+10. アンインストール: `uninstall.exe /S` → exit 0、同梱物・TSF CLSID/TIP・Uninstall キー削除、
+    `%APPDATA%\tsuzuri\tsuzuri.toml` と `learning.json` は残ることを確認。
+
+注意:
+- インストーラは TSF TIP を登録するが、ja-JP の入力プロファイル設定はインストーラではなくテストが行う（TSF E2E と同じ）。
+- TSF の実モデルは、tsuzuri-win が起動して同梱サイドカー（18080）が動いている状態で、生成設定の
+  `endpoint = "http://127.0.0.1:18080"` を TSF が使うことで成立する（TSF bridge 自身はサイドカーを起動しない）。
+- アンインストールで `tsuzuri_tsf.dll` が explorer.exe / powershell.exe 等にロードされていると
+  `Delete` が失敗して DLL が残る（2026-12-26 実測。入力発布へ修正依頼済み）。
+
 ---
 
 ## 3. 自動化
@@ -375,7 +416,8 @@ Windows 実機の変換を確かめる。`windows-acceptance.yml` の `real-mode
 | `tools/win/acceptance/stub_openai_server.py` | T-07 の LLM 変換待ち条件用 OpenAI 互換スタブ（遅延 ms 指定、読みをそのまま返す） |
 | `tools/win/acceptance/Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E（regsvr32、言語プロファイル、メモ帳/Edge/ポータブル VSCode 打鍵、候補 UI 観測、学習辞書、JIS 配列 TSF-19、後片付け） |
 | `tools/win/acceptance/Invoke-TraySettingsE2E.ps1` | T-10 トレイ常駐・設定画面 E2E（`--settings` の画面・保存/再読込/キャンセル、トレイ登録・メニュー・モード切替・設定起動・終了） |
-| `tools/win/acceptance/Invoke-RealModelE2E.ps1` | T-11 実モデル E2E（サイドカー有効の tsuzuri-win で実 llama-server + 最終 GGUF を変換、/metrics・/v1/models・子プロセス・速度・トレイ終了、TSF 経由の実モデル変換も確認） |
+| `tools/win/acceptance/Invoke-RealModelE2E.ps1` | T-11 実モデル E2E（手動取得経路: サイドカー有効の tsuzuri-win で実 llama-server + 最終 GGUF を変換、/metrics・/v1/models・子プロセス・速度・トレイ終了、TSF 経由の実モデル変換も確認） |
+| `tools/win/acceptance/Invoke-InstallerRealModelE2E.ps1` | T-11 インストーラ経路 E2E（T-11I）: 同梱インストーラ v0.3.0 を /S で入れ、--config なし・TSUZURI_* なしで tsuzuri-win と TSF の実モデル変換、/metrics、30 字 p95、アップグレードで設定保持、アンインストールで同梱物削除・%APPDATA% 保持を確認 |
 | `tools/win/acceptance/README.md` | 受入テストの実行手順 |
 
 CI ワークフロー `.github/workflows/windows-acceptance.yml`（`workflow_dispatch`）で上記を実行する
@@ -646,6 +688,30 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   修正後の run 51830627143 で 16/16 PASS（製品コードの変更なし）。
 - 成功したスクリーンショット: `t11-converted.png`（検証エディタに「日本語」）、`t11-tsf-converted.png`（メモ帳に「日本語」、`tsuzuri_tsf.dll` ロード）。
 
+##### T-11 インストーラ経路（T-11I）の結果 — 2026-12-26
+
+- 実行: `windows-acceptance` workflow の `real-model` ジョブ内 `Invoke-InstallerRealModelE2E.ps1`
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51923984068（installer テスト commit `4be3aaf`）
+- インストーラ: `Tsuzuri-Setup-0.3.0.exe`（108,119,594 bytes、SHA-256 `1dfdedb3...d9e0a5`）
+- 結果: **23 項目中 PASS 21 / FAIL 2 / SKIP 0**
+  - PASS: サイレントインストール（exit 0、13.2 秒）、同梱物 24 種 + `ggml-cpu-*.dll` 14 種 + GGUF、
+    GGUF / `llama-server.exe` の SHA-256、Program Files 配下・HKLM 登録・Users に書込み権限なし、
+    TSF DLL 登録、生成 `tsuzuri.toml` の全項目、`--config` なし起動での `LocalLlama` 初期化、
+    `/health` 200、子 `llama-server.exe`（同梱モデル・`-t 4`）、`/v1/models`（`n_vocab=6000`）、
+    `nihongo`→**日本語**、`ashita`→**明日**、`/metrics` 増加、TSF 経由の同変換（DLL パス = インストール先）、
+    TSF 学習辞書、トレイ終了で exit 0・子プロセス終了・ポート閉鎖、アップグレードで設定/学習辞書保持・TSF 再登録。
+  - **参考値**: `ashita` のアプリ Enter→確定 p50=158.6 ms / p95=159.4 ms（5 回）、
+    30 字（カタカナ 30 字）の llama-server 応答 p50=204.5 ms / **p95=388.4 ms**（10 回、300ms 目標は未達・合否対象外）。
+  - **FAIL T-11I-22 / T-11I-23**: アンインストール（`uninstall.exe /S`、exit 0）後も
+    `%ProgramFiles%\Tsuzuri\tsuzuri_tsf.dll` が残り、インストール先ディレクトリが消えない。
+    TSF CLSID/TIP・Uninstall キー・exe/llama-server/GGUF は削除済み。アンインストール前に
+    `tsuzuri_tsf.dll` をロードしていたのは `explorer.exe`・`powershell.exe`（テストスクリプト自身）・
+    `SystemPropertiesPerformance.exe` だった（TSF TIP が ja-JP プロファイルで有効なため）。
+    このため `Delete "$INSTDIR\tsuzuri_tsf.dll"` が失敗している。入力発布へ修正依頼（`Delete /REBOOTOK` 等）。
+- 補足: 同じテストは run 51918727041 で 21/23（T-11I-16 のモジュールパス確認が読み込み前に走って FAIL、
+  変換自体は成功）、run 51921016475 で 22/23（アンインストールが一時的に成功し、TSF モジュール確認を修正済み）。
+  不安定だったのは TSF モジュールパス確認のタイミングと DLL ロック。前者はテスト側で変換後に再確認するよう修正した。
+
 #### 4.1.7 未実施・残る制約
 
 - **VSCode**: T-09（TSF）はポータブル VSCode 1.151.1 で実施済み（4.1.4）。T-05（低レベルフックの tsuzuri-win）の VSCode は未実施（テスト用エディタ・メモ帳・Edge で確認）。
@@ -667,6 +733,9 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   `nihongo` と `ashita` の 2 語のみ。TSF の実モデルはテストが llama-server を単独起動し `TSUZURI_ENDPOINT` で
   接続する方式で、TSF 側のサイドカー自動管理との組み合わせは未検証（TSF bridge はサイドカーを起動しない）。
   また T-11 は opt-in（既定 OFF）のため、通常の workflow_dispatch では実行されない。
+- T-11I: アンインストールで `tsuzuri_tsf.dll` が explorer/powershell にロードされていると残る（入力発布へ修正依頼中、4.1.6 参照）。
+  同梱インストーラの v0.3.0 のみを検証（他バージョンのアップグレード経路は未実施）。30 字 p95 は参考値で目標 300ms 未達。
+  テストは `real-model` ジョブ（opt-in）内で実行される。
 
 ### 4.2 Linux 上の自己試験（2026-12-24）
 
