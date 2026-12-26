@@ -542,6 +542,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   メモ帳で `nihongo` 構成中のスクリーンショット（`tsf-underline-composing.png`）を拡大し「にほんご」の下に**点線**の下線、
   Space 変換中のスクリーンショット（`tsf-underline-converting.png`）で「日本語」の下に**太い実線**の下線が描画されていることを目視確認した。
   （TSF-20 の自動判定は Category 登録とスクリーンショット保存まで。下線の描画自体は画像で確認。）
+  COM プロバイダ照会（`ITfDisplayAttributeProvider::EnumDisplayAttributeInfo` で点線/実線の 2 属性を返すこと）は未実装（入力実装の推奨項目）。
 
 
 ##### 2026-12-26（JIS 配列 TSF-19 追加後）— PASS 19 / FAIL 0 / SKIP 0
