@@ -177,10 +177,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      INSTALLER_TAG: v0.3.0
-      INSTALLER_ASSET: Tsuzuri-Setup-0.3.0.exe
-      INSTALLER_SHA256: 1dfdedb34a89f0e224b4ff038f227cd471bbecf0c908251a8ef4bb9af3d9e0a5
-      INSTALLER_VERSION: 0.3.0
       LLAMA_TAG: b13712
       LLAMA_ZIP: llama-b13712-bin-win-cpu-x64.zip
       LLAMA_ZIP_SHA256: 6581956c33d377e206cb29090cbc36266412b47c2e9a20f710739e7f1ab3957a
@@ -202,42 +198,17 @@ jobs:
           cargo build -p tsuzuri-win --release --locked
           cargo build -p tsuzuri-tsf --release --locked
 
-      - name: Download installer from release via GitHub API (private repo)
-        shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-          $dir = Join-Path $env:RUNNER_TEMP 'tsuzuri-t11'
-          New-Item -ItemType Directory -Path $dir -Force | Out-Null
-          $apiBase = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
-          $auth = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'X-GitHub-Api-Version' = '2022-11-28'; 'User-Agent' = 'tsuzuri-ci' }
-          $rel = Invoke-RestMethod -Uri "$apiBase/releases/tags/$env:INSTALLER_TAG" -Headers $auth
-          $asset = $rel.assets | Where-Object { $_.name -eq $env:INSTALLER_ASSET } | Select-Object -First 1
-          if (-not $asset) { throw "release asset not found: $($env:INSTALLER_ASSET) (tag $($env:INSTALLER_TAG))" }
-          "installer_asset_id=$($asset.id) expected_bytes=$($asset.size)"
-          $out = Join-Path $dir $env:INSTALLER_ASSET
-          $dlHeaders = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/octet-stream'; 'User-Agent' = 'tsuzuri-ci' }
-          Invoke-WebRequest -Uri "$apiBase/releases/assets/$($asset.id)" -Headers $dlHeaders -OutFile $out
-          $sha = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLower()
-          "installer_sha256=$sha bytes=$((Get-Item -LiteralPath $out).Length)"
-          if ($sha -ne $env:INSTALLER_SHA256) { throw "installer SHA-256 mismatch: $sha" }
-          "INSTALLER_PATH=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: T-11 installer E2E (bundled llama-server + GGUF, silent install, tsuzuri-win + TSF)
+      - name: Install NSIS (for building the test installer)
         shell: pwsh
         run: |
-          powershell.exe -STA -NoProfile -File tools\win\acceptance\Invoke-InstallerRealModelE2E.ps1 `
-            -SetupPath $env:INSTALLER_PATH `
-            -SetupSha256 $env:INSTALLER_SHA256 `
-            -ExpectedVersion $env:INSTALLER_VERSION `
-            -OutDir results\real-model-installer
-          $code = $LASTEXITCODE
-          "installer_real_model_exit=$code"
-          if (Test-Path results\real-model-installer\report.md) { Get-Content results\real-model-installer\report.md -Encoding UTF8 }
-          if (Test-Path results\real-model-installer\diagnostics.txt) { Get-Content results\real-model-installer\diagnostics.txt -Encoding UTF8 }
-          exit $code
+          $mk = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $mk) { $mk = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
+          if (-not (Test-Path -LiteralPath $mk)) {
+            choco install nsis -y --no-progress
+            $mk = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          }
+          if (-not (Test-Path -LiteralPath $mk)) { throw 'makensis not found after choco install' }
+          & $mk -VERSION
 
       - name: Download llama.cpp pinned Windows CPU build
         shell: pwsh
@@ -284,6 +255,38 @@ jobs:
           "model_sha256=$sha bytes=$len"
           if ($sha -ne $env:MODEL_SHA256) { throw "model SHA-256 mismatch: $sha" }
           "MODEL_PATH=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build installer from main (bundled llama-server + GGUF, fixed NSIS)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if (-not $version) { throw 'workspace version not found' }
+          $llamaDir = Split-Path -Parent $env:LLAMA_SERVER
+          $extra = '"--ctx-size", "512", "--metrics", "--no-webui", "-t", "4"'
+          & .\packaging\windows\build-installer.ps1 -Version $version -LlamaDir $llamaDir -ModelGguf $env:MODEL_PATH -OutDir dist-installer -SidecarExtraArgs $extra
+          if ($LASTEXITCODE -ne 0) { throw 'installer build failed' }
+          $setup = Join-Path (Get-Location) "dist-installer\Tsuzuri-Setup-$version.exe"
+          if (-not (Test-Path -LiteralPath $setup)) { throw "installer not found: $setup" }
+          $sha = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLower()
+          "installer_version=$version path=$setup bytes=$((Get-Item -LiteralPath $setup).Length) sha256=$sha"
+          "INSTALLER_PATH=$setup" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "INSTALLER_SHA256=$sha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "INSTALLER_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: T-11 installer E2E (bundled llama-server + GGUF, silent install, tsuzuri-win + TSF)
+        shell: pwsh
+        run: |
+          powershell.exe -STA -NoProfile -File tools\win\acceptance\Invoke-InstallerRealModelE2E.ps1 `
+            -SetupPath $env:INSTALLER_PATH `
+            -SetupSha256 $env:INSTALLER_SHA256 `
+            -ExpectedVersion $env:INSTALLER_VERSION `
+            -OutDir results\real-model-installer
+          $code = $LASTEXITCODE
+          "installer_real_model_exit=$code"
+          if (Test-Path results\real-model-installer\report.md) { Get-Content results\real-model-installer\report.md -Encoding UTF8 }
+          if (Test-Path results\real-model-installer\diagnostics.txt) { Get-Content results\real-model-installer\diagnostics.txt -Encoding UTF8 }
+          exit $code
 
       - name: T-11 real model E2E (llama-server + final GGUF, tsuzuri-win hook and TSF)
         shell: pwsh
