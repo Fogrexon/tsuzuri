@@ -9,8 +9,9 @@ Tsuzuri 用に **zenz-v3.2-small** をフル微調整した派生モデル（ロ
   （Tsuzuri のコードはモデル名をハードコードせず、`tsuzuri.toml` / 環境変数で指定する。）
 - 配布: **v0.3.0 以降の Windows インストーラに同梱**して配布する
   （`%ProgramFiles%\Tsuzuri\models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）。
-  インストーラはリポジトリ `Fogrexon/tsuzuri` の **private GitHub Release** の資産。
-  公開リポジトリ化・外部公開はしない。
+  インストーラはリポジトリ `Fogrexon/tsuzuri` の **公開 GitHub Release** の資産
+  （<https://github.com/Fogrexon/tsuzuri/releases/latest>）。同じ GGUF を Release の単体資産
+  としても添付する（認証不要の直リンク: `https://github.com/Fogrexon/tsuzuri/releases/latest/download/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）。
 
 ## 配布資産
 
@@ -21,25 +22,21 @@ Tsuzuri 用に **zenz-v3.2-small** をフル微調整した派生モデル（ロ
 | サイズ | 98,973,216 bytes |
 | SHA-256 | `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04` |
 | ライセンス | CC BY-SA 4.0（全文: `licenses/CC-BY-SA-4.0.txt`） |
-| インストーラ同梱 | **あり（v0.3.0 以降）**。インストール先の `models\` に配置。単体の GGUF 資産は v0.3.0 以降の Release に添付しない |
-| 単体資産 | v0.2.0 の private Release に `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` として添付済み（旧方式・残置） |
+| インストーラ同梱 | **あり（v0.3.0 以降）**。インストール先の `models\` に配置。 |
+| 単体資産 | 公開 Release に `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` として添付（v0.2.0 以降、認証不要） |
 
 参考: マージ済み HF fp16 形式の派生モデル
 `merged_full_c2/model.safetensors`（180,915,752 bytes, SHA-256
 `b74c7913a53fd366bc602656dae2115e3b53ee7d6e093494c23866fefeee0369`）も
 同じ派生モデルであり CC BY-SA 4.0 です（学習作業場所に保存。Release 資産には含めません）。
 
-### 配布方法とダウンロード上の制約
+### 配布方法とダウンロード
 
 v0.3.0 以降のインストーラはモデルを同梱するため、インストーラを入手すればモデルの
-ダウンロードは不要です（インストーラ自体の入手には private リポジトリへのアクセスが必要）。
-v0.2.0 以前の private Release の単体資産は **認証なしではダウンロードできません**
-（GitHub のログインまたはリポジトリの読み取り権限が必要）。Tsuzuri のサイドカー自動
-ダウンロードは `model_download_url` / `TSUZURI_SIDECAR_MODEL_URL` で URL を設定できますが、
-認証ヘッダーを付与する機能はないため、private Release の URL を直接指定してもダウンロード
-できません。認証付きで手動ダウンロードして `model_path` に置くか、承認された到達可能な場所に
-ホスティングしてください（公開・ホスティングは総指揮/ユーザーの承認が必要）。
-手動で配置した場合は `model_sha256` による SHA-256 検証を推奨します。
+ダウンロードは不要です。Release の単体 GGUF 資産も認証なしでダウンロードできます
+（`https://github.com/Fogrexon/tsuzuri/releases/latest/download/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）。
+サイドカーの自動ダウンロード URL は `model_download_url` / `TSUZURI_SIDECAR_MODEL_URL` で
+設定できます。手動で配置した場合は `model_sha256` による SHA-256 検証を推奨します。
 
 ## ベースモデル（出典・クレジット）
 
@@ -133,8 +130,7 @@ Tsuzuri のソースコードのライセンス（MIT OR Apache-2.0）は本モ�
 
 学習・データ生成・GGUF 変換・評価スクリプトと full 微調整の設定ログは、リポジトリの
 `packaging/models/tsuzuri-zenz-finetune-source-20261225.tar.gz` に置き、Release 資産にも
-同じ tarball を添付しています（作業場所は
-`/home/fogrex/work/tsuzuri-bench/finetune/` と `eval/`）。主な内容:
+同じ tarball を添付しています（元の作業場所は `tsuzuri-bench/finetune/` と `eval/`）。主な内容:
 
 - `setup_pod.sh` … 学習環境の構築（torch/transformers/peft、llama.cpp b13678）
 - `patch_llama_convert.py` … zenz の BPE pre-tokenizer を llama.cpp 変換スクリプトで扱うパッチ

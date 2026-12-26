@@ -44,11 +44,10 @@ File:    models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf (bundled in this
          installer under the install directory)
 Format:  GGUF Q8_0 for llama.cpp (98,973,216 bytes)
 SHA-256: 6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04
-Where:   bundled in this installer; the same model was also attached as a
-         standalone asset to the v0.2.0 private GitHub Release. From
-         v0.3.0 onward the installer is the single distribution (no
-         standalone GGUF asset is attached to v0.3.0+ releases).
-         Private Release assets require authentication to download.
+Where:   bundled in this installer (models\ directory under the install
+         directory); the same GGUF is also attached to the public GitHub
+         Release as a standalone asset (no authentication required):
+         https://github.com/Fogrexon/tsuzuri/releases/latest/download/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf
 
 Base model: zenz-v3.2-small by Keita Miwa (Miwa-Keita)
     https://huggingface.co/Miwa-Keita/zenz-v3.2-small
@@ -79,7 +78,7 @@ Training data: zenz-v2.5-dataset by Keita Miwa (Miwa-Keita)
 License of this derivative: CC BY-SA 4.0
     https://creativecommons.org/licenses/by-sa/4.0/
     Full legal text: LICENSE-CC-BY-SA-4.0.txt in the install directory
-    (also attached to the private Release).
+    (also attached to the public GitHub Release).
     ShareAlike: if you redistribute or modify this derivative model, you
     must credit the base model and its author, state the changes, and
     license your contributions under CC BY-SA 4.0.

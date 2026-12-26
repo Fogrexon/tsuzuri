@@ -1,6 +1,6 @@
 # Tsuzuri（つづり）仕様書
 
-Windows 用ローマ字→直接日本語入力ツール。Rust 製。リポジトリ `Fogrexon/tsuzuri`（private）。
+Windows 用ローマ字→直接日本語入力ツール。Rust 製。リポジトリ [Fogrexon/tsuzuri](https://github.com/Fogrexon/tsuzuri)（public）。
 
 最終更新: 2026-12-24 / 追記: ローマ字タイプミス補正要件
 
@@ -140,7 +140,7 @@ JSONL で保持し、生成スクリプトも残す（再現可能に）。
 
 ## 8. モデル選定（2026-12-24 実測に基づく確定）
 
-詳細: `/home/fogrex/work/tsuzuri-bench/REPORT.md`（RTX 5060 Ti 16GB / llama.cpp b13678 / n=200 文）。
+詳細: ベンチマーク報告書 `tsuzuri-bench/REPORT.md`（RTX 5060 Ti 16GB / llama.cpp b13678 / n=200 文）。
 
 - **既定モデル: `jinen-v2-small` Q8_0**（112 MiB, 109M）— CER 1.19%、p95 20字 12.9ms / 30字 12.7ms / 40字 18.4ms、VRAM 725 MiB
 - **フォールバック: `zenz-v3.2-small` Q8_0**（99 MiB）— CER 1.09%、p95 16.8 / 18.7 / 27.9ms、VRAM 703 MiB

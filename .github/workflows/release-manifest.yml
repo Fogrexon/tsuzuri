@@ -1,0 +1,93 @@
+# 既存の Release に自動更新マニフェスト（latest.json / latest.json.sig）を後から添付する。
+# 通常のタグ push では ci.yml の release ジョブが同じ生成・検証を行う。
+# ここでは v0.3.0 のように、マニフェスト対応前に作られた Release へ
+# GGUF 単体資産・latest.json・latest.json.sig・更新後 SHA256SUMS を追加するために使う。
+name: release-manifest
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '既存の Release タグ（例: v0.3.0）'
+        required: true
+        default: 'v0.3.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-manifest-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  manifest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download existing release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "${{ inputs.tag }}" -R "$GITHUB_REPOSITORY" -D dist --clobber
+          ls -la dist
+
+      - name: Ensure the standalone GGUF model asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gguf="dist/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf"
+          if [ ! -f "$gguf" ]; then
+            gh release download v0.2.0 -R "$GITHUB_REPOSITORY" \
+              -p zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf -D dist
+          fi
+          echo "6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04  $gguf" | sha256sum -c -
+          ls -l "$gguf"
+
+      - name: Generate latest.json and Ed25519 signatures
+        env:
+          TAG: ${{ inputs.tag }}
+          SIGNING_KEY: ${{ secrets.TSUZURI_UPDATE_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/signing-key.pem"
+          trap 'rm -f "$RUNNER_TEMP/signing-key.pem"' EXIT
+          if [ ! -s "$RUNNER_TEMP/signing-key.pem" ]; then
+            echo "::error::TSUZURI_UPDATE_SIGNING_KEY secret is not set"
+            exit 1
+          fi
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          python3 packaging/updater/make_latest_json.py write \
+            --dist dist --version "$version" --repo "$GITHUB_REPOSITORY" \
+            --installer "Tsuzuri-Setup-$version.exe" \
+            --signing-key "$RUNNER_TEMP/signing-key.pem" --notes-file "$RUNNER_TEMP/notes.md"
+          python3 packaging/updater/make_latest_json.py verify \
+            --dist dist --version "$version" --repo "$GITHUB_REPOSITORY" \
+            --installer "Tsuzuri-Setup-$version.exe" \
+            --public-key packaging/updater/ed25519-public-key.pem
+          rm -f "$RUNNER_TEMP/signing-key.pem"
+
+      - name: Recompute SHA256SUMS (including latest.json)
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload GGUF, manifest, signature and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for f in dist/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf dist/latest.json dist/latest.json.sig dist/SHA256SUMS.txt; do
+            gh release upload "${{ inputs.tag }}" "$f" -R "$GITHUB_REPOSITORY" --clobber
+          done
+          gh release view "${{ inputs.tag }}" -R "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | "\(.name)\t\(.size)"'

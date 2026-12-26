@@ -1,7 +1,7 @@
 ## インストール（Windows 11 x64・管理者権限）
 
-1. `Tsuzuri-Setup-<version>.exe` を実行します（private Release のため、ダウンロードには
-   GitHub の認証が必要です）。
+1. [Releases](https://github.com/Fogrexon/tsuzuri/releases/latest) から
+   `Tsuzuri-Setup-<version>.exe` をダウンロードして実行します（認証不要）。
 2. このインストーラは**自己完結**です。`tsuzuri-win.exe`、`tsuzuri_tsf.dll`、
    `llama-server.exe`（llama.cpp b13712 公式 Windows CPU x64 ビルド）と必要な DLL、
    VC++ ランタイム DLL、モデル `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` を同梱します。
@@ -36,12 +36,23 @@
 
 - `Tsuzuri-Setup-<version>.exe`（モデル・llama.cpp 同梱のインストーラ）
 - `tsuzuri-win.exe` / `tsuzuri_tsf.dll`（単体コピー）
+- `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`（単体モデル。インストーラ同梱と同じもの）
 - `MODEL_CARD.md` / `NOTICES.txt` / `LICENSE-MIT` / `LICENSE-APACHE` / `LICENSE-CC-BY-SA-4.0.txt`
+- `LICENSE-llama.cpp-MIT.txt` / `LICENSE-LLVM-OpenMP.txt`
 - `tsuzuri-zenz-finetune-source-20261225.tar.gz`（モデルの対応ソース）
+- `latest.json` / `latest.json.sig`（自動更新マニフェストと Ed25519 署名）
 - `SHA256SUMS.txt`（上記すべての SHA-256）
 
-v0.3.0 以降、モデルはインストーラに同梱するため単体の GGUF 資産は添付しません
-（v0.2.0 の Release には従来の単体 GGUF が残っています）。
-private Release の資産は認証なしではダウンロードできません。サイドカーの
-`model_download_url` / `TSUZURI_SIDECAR_MODEL_URL` は設定できますが認証ヘッダーには
-未対応です。公開ホスティングは行いません。
+モデルはインストーラに同梱するほか、Release の単体資産としても添付します（認証不要）。
+`model_download_url` には
+`https://github.com/Fogrexon/tsuzuri/releases/latest/download/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`
+を設定できます。
+
+## 自動更新
+
+各 Release に `latest.json`（`version`, `notes`, `pub_date`,
+`windows-x86_64: {url, sha256, size, signature}`）と `latest.json.sig` を添付します。
+署名は Ed25519、公開鍵は `packaging/updater/ed25519-public-key.txt`
+（生 32 バイト base64: `kNkSLJQUf/n70yj7cNzMYWSJdo8NOb5wOurmVC7sYaY=`）。
+マニフェスト URL は
+`https://github.com/Fogrexon/tsuzuri/releases/latest/download/latest.json`。

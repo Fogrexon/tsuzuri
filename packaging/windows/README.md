@@ -11,16 +11,18 @@ Tsuzuri の Windows 向け成果物と GitHub Actions CI の手順・設計メ�
 | `target/release/tsuzuri-win.exe` | `tsuzuri-win`（低レベルキーボードフック＋トレイ＋設定画面） |
 | `target/release/tsuzuri_tsf.dll` | `tsuzuri-tsf`（TSF TIP COM in-proc DLL） |
 | `dist/Tsuzuri-Setup-<version>.exe` | NSIS インストーラ。exe / TSF DLL / llama.cpp CPU ビルド / モデル / ライセンス類を同梱 |
+| `dist/latest.json` / `latest.json.sig` | 自動更新マニフェスト（version, notes, pub_date, windows-x86_64: {url, sha256, size, signature}）と Ed25519 署名 |
 | `dist/tsuzuri-win.exe` | リリース添付用の exe |
 | `dist/tsuzuri_tsf.dll` | リリース添付用の DLL |
 | `dist/MODEL_CARD.md` / `NOTICES.txt` / `LICENSE-*.txt` | モデル・サードパーティの表記とライセンス全文 |
 | `dist/tsuzuri-zenz-finetune-source-20261225.tar.gz` | モデルの対応ソース（学習・データ生成スクリプト、full 微調整設定、評価結果） |
+| `dist/zenv...gguf` | 単体モデル（`model_download_url` の直リンク用。インストーラ同梱と同じ） |
+| `dist/latest.json` / `latest.json.sig` | 自動更新マニフェストと Ed25519 署名 |
 | `dist/SHA256SUMS.txt` | 上記すべての SHA-256 |
 
-**Release 資産の方針（v0.3.0 以降）**: モデルはインストーラに同梱し、単体の GGUF は
-Release に添付しない（二重配布を避ける）。v0.2.0 の Release には従来どおり単体の GGUF が
-残っている（T-11 の実モデル試験が参照）。ライセンス・モデルカード・対応ソース tarball は
-引き続き Release に添付する。
+**Release 資産の方針**: モデルは v0.3.0 以降のインストーラに同梱し、同じ GGUF を
+公開 Release の単体資産としても添付する（`model_download_url` の直リンク用・認証不要）。
+ライセンス・モデルカード・対応ソース tarball も Release に添付する。
 
 ## CI ワークフロー
 
@@ -29,7 +31,7 @@ Release に添付しない（二重配布を避ける）。v0.2.0 の Release �
 | トリガ | 実行内容 |
 |---|---|
 | 任意ブランチの push / pull_request | Linux 単体試験、Windows 単体試験、exe と TSF DLL のビルド、llama.cpp CPU ビルドとモデルの取得（SHA-256 検証）、NSIS インストーラのビルドと実機テスト |
-| タグ push `v*` | 上記に加えて、タグが `Cargo.toml` の version と一致すること・インストーラが 100MB を超えること・SHA256SUMS を確認し、private GitHub Release に生成物を添付 |
+| タグ push `v*` | 上記に加えて、タグが `Cargo.toml` の version と一致すること・インストーラが 100MB を超えること・SHA256SUMS を確認し、`latest.json` と Ed25519 署名を生成・検証して **公開 GitHub Release** に生成物を添付 |
 | `workflow_dispatch` | 手動実行（Release ジョブはタグ ref のときだけ） |
 
 - 権限は既定 `contents: read`。Release ジョブだけ `contents: write`。
@@ -37,10 +39,18 @@ Release に添付しない（二重配布を避ける）。v0.2.0 の Release �
 - `concurrency` で同一 ref の重複実行を抑止（タグはキャンセルしない）。
 - 既存の `.github/workflows/keydrop.yml`（`workflow_dispatch` 専用のキー取りこぼし試験）は
   変更せず、CI からも呼ばない。Windows 実機入力試験は入力試験の担当。
+- 自動更新の署名鍵は GitHub Actions のリポジトリ secret `TSUZURI_UPDATE_SIGNING_KEY`
+  （Ed25519 PKCS#8 PEM）にのみ置く。CI は一時ファイルに書き出して `trap` で削除し、
+  ログには出さない。公開鍵は `packaging/updater/ed25519-public-key.pem`（SPKI PEM）と
+  `ed25519-public-key.txt`（生 32 バイト base64）をリポジトリに置く。形式と検証手順は
+  [packaging/updater/README.md](../updater/README.md) を参照。
+- 既存 Release に後からマニフェストを添付する場合は `.github/workflows/release-manifest.yml`
+  （workflow_dispatch、`tag` を入力）を使う（v0.3.0 はこれで GGUF・latest.json・
+  latest.json.sig・SHA256SUMS を追加した）。
 - CI が取得する外部入力（すべて SHA-256 固定）:
   - llama.cpp b13712 `llama-b13712-bin-win-cpu-x64.zip`
     SHA-256 `6581956c33d377e206cb29090cbc36266412b47c2e9a20f710739e7f1ab3957a`
-  - モデル `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` を v0.2.0 の private Release から
+  - モデル `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` を v0.2.0 の Release から
     GitHub API（`${{ github.token }}`）で取得。SHA-256
     `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04`
 - Release 本文は `packaging/windows/RELEASE_NOTES.md` と GitHub の自動生成ノートから作る。
@@ -167,4 +177,6 @@ cargo build --release --locked -p tsuzuri-win -p tsuzuri-tsf
 | GPU 実機での Vulkan / CPU 速度 | 未計測 |
 | T-11 のアプリ E2E（CPU ビルド） | 実施（PASS 12 / FAIL 0 / SKIP 4、TSF パートは未指定のため SKIP） |
 | 同梱インストーラでの T-11（設定なしで変換） | 入力試験が更新予定（W1191 でインストーラ情報を連携） |
+| 公開リポジトリ化・公開 Release v0.3.0 の頒布 | W1196 で実施（認証なしダウンロードを curl で確認） |
+| latest.json の Ed25519 署名生成・検証 | CI（release ジョブ / release-manifest）で実施 |
 | T-01〜T-09 の Windows 実機入力試験 | 入力試験担当。`docs/TESTS.md` |

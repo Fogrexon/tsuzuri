@@ -217,6 +217,7 @@ jobs:
           Copy-Item .\licenses\llama.cpp-MIT.txt .\dist\LICENSE-llama.cpp-MIT.txt -Force
           Copy-Item .\licenses\LLVM-OpenMP-Apache-2.0-with-LLVM-exceptions.txt .\dist\LICENSE-LLVM-OpenMP.txt -Force
           Copy-Item .\packaging\models\tsuzuri-zenz-finetune-source-20261225.tar.gz .\dist\ -Force
+          Copy-Item $env:MODEL_PATH .\dist\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf -Force
           $lines = Get-ChildItem .\dist -File |
             Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
             Sort-Object Name |
@@ -270,13 +271,10 @@ jobs:
           for f in tsuzuri-win.exe tsuzuri_tsf.dll MODEL_CARD.md NOTICES.txt \
                    LICENSE-MIT LICENSE-APACHE LICENSE-CC-BY-SA-4.0.txt \
                    LICENSE-llama.cpp-MIT.txt LICENSE-LLVM-OpenMP.txt \
+                   zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf \
                    tsuzuri-zenz-finetune-source-20261225.tar.gz SHA256SUMS.txt; do
             [ -f "dist/$f" ] || { echo "::error::missing release file: dist/$f"; exit 1; }
           done
-          if ls dist/*.gguf >/dev/null 2>&1; then
-            echo "::error::standalone GGUF should not be attached from v0.3.0 onward (model is bundled in the installer)"
-            exit 1
-          fi
           cat dist/SHA256SUMS.txt
 
       - name: Prepare release notes
@@ -294,7 +292,40 @@ jobs:
           echo "--- release notes head ---"
           head -n 12 release-notes.md
 
-      - name: Publish private GitHub Release
+      - name: Generate latest.json and Ed25519 signatures
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          SIGNING_KEY: ${{ secrets.TSUZURI_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/signing-key.pem"
+          trap 'rm -f "$RUNNER_TEMP/signing-key.pem"' EXIT
+          if [ ! -s "$RUNNER_TEMP/signing-key.pem" ]; then
+            echo "::error::TSUZURI_UPDATE_SIGNING_KEY secret is not set"
+            exit 1
+          fi
+          python3 packaging/updater/make_latest_json.py write \
+            --dist dist --version "$version" --repo "$GITHUB_REPOSITORY" \
+            --installer "Tsuzuri-Setup-$version.exe" \
+            --signing-key "$RUNNER_TEMP/signing-key.pem" --notes-file release-notes.md
+          python3 packaging/updater/make_latest_json.py verify \
+            --dist dist --version "$version" --repo "$GITHUB_REPOSITORY" \
+            --installer "Tsuzuri-Setup-$version.exe" \
+            --public-key packaging/updater/ed25519-public-key.pem
+          rm -f "$RUNNER_TEMP/signing-key.pem"
+
+      - name: Recompute SHA256SUMS (including latest.json)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

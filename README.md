@@ -92,7 +92,7 @@ Tsuzuri のコード内には **既定のエンドポイント URL・既定の�
 - 推奨既定モデル例: `zenz-v3.2-small-tsuzuri-typo`（Q8_0 GGUF、`98,973,216 B`、SHA-256: `6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04`）
 - フォールバック候補例: `jinen-v2-small`（Q8_0 GGUF）
 
-> **モデルの入手と自動ダウンロードの制約**: v0.3.0 以降の Windows インストーラは、モデル（`zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）と `llama-server.exe` を同梱し、初回インストール時にそれらを指す設定を自動生成するため、通常は手動設定もダウンロードも不要です。自分で設定する場合、GitHub private Release の単体資産 URL は認証なしでダウンロードできないため、`model_download_url` には認証不要の配置先 URL を設定するか、事前に GGUF を手元へ配置して `model_path` を指定してください（認証ヘッダーを付与する機能はありません）。
+> **モデルの入手と自動ダウンロード**: v0.3.0 以降の Windows インストーラは、モデル（`zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）と `llama-server.exe` を同梱し、初回インストール時にそれらを指す設定を自動生成するため、通常は手動設定もダウンロードも不要です。自分で設定する場合は、公開 Release の単体資産を `model_download_url` に指定できます（例: `https://github.com/Fogrexon/tsuzuri/releases/latest/download/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）。認証は不要です。
 
 ```toml
 [engine]
@@ -104,7 +104,7 @@ prompt_format = "jinen_zenz"
 enabled = true
 binary_path = "C:\\tools\\llama.cpp\\llama-server.exe"
 model_path = "C:\\Users\\<user>\\AppData\\Local\\tsuzuri\\models\\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf"
-model_download_url = "<認証不要の GGUF URL を設定（任意）>"
+model_download_url = "https://github.com/Fogrexon/tsuzuri/releases/latest/download/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf"
 model_sha256 = "6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04"
 host = "127.0.0.1"
 port = 18080
@@ -202,8 +202,9 @@ regsvr32 /u target\release\tsuzuri_tsf.dll
 
 ## Windows インストーラ（v0.3.0 以降・自己完結）
 
-`Fogrexon/tsuzuri` の private Release に添付する `Tsuzuri-Setup-<version>.exe` を実行します
-（管理者権限が必要です。TSF TIP の COM 登録と `%ProgramFiles%` への配置のため）。
+[Releases](https://github.com/Fogrexon/tsuzuri/releases/latest) から `Tsuzuri-Setup-<version>.exe` を
+ダウンロードして実行します（管理者権限が必要です。TSF TIP の COM 登録と `%ProgramFiles%` への
+配置のため）。
 
 - 同梱物: `tsuzuri-win.exe`、`tsuzuri_tsf.dll`、`llama-server.exe`（llama.cpp b13712 CPU ビルド）と
   必要な DLL、VC++ ランタイム DLL、モデル `zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`、NOTICES /
@@ -222,16 +223,17 @@ regsvr32 /u target\release\tsuzuri_tsf.dll
 - **SmartScreen 警告**: インストーラと実行ファイルにはコード署名がないため、ダウンロード直後の
   実行時に「Windows によって PC が保護されました」という SmartScreen 警告が出ることがあります。
   「詳細情報」→「実行」で続行できます。署名は今後の課題です。
-- インストーラはモデルを同梱するため 100MB を超えます。Release 資産には単体の GGUF を
-  添付しません（ソース tarball とライセンス類は添付します）。
+- インストーラはモデルを同梱するため 100MB を超えます。同じ GGUF を Release の単体資産としても
+  添付します（`model_download_url` の直リンク用）。ソース tarball・ライセンス類・
+  `latest.json`（自動更新マニフェスト）も Release に添付します。
 - 同梱する llama.cpp ビルドの選定理由・実測値は
   [packaging/windows/LLAMA_BUILD.md](packaging/windows/LLAMA_BUILD.md) を参照してください。
 
 ## 微調整モデル（フル微調整・タイポ修復）
 
 入力調査が作成・確定したタイポ修復用の派生モデルです。**v0.3.0 以降の Windows インストーラに同梱**して
-配布します（インストール先の `models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）。v0.2.0 以前の Release では
-単体資産として別添付していました（v0.3.0 以降の Release に単体の GGUF は添付しません）。
+配布します（インストール先の `models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`）。同じ GGUF を
+Release の単体資産としても添付します（`model_download_url` の直リンク用・認証不要）。
 総指揮決定により、本モデルを Tsuzuri の既定（推奨）モデルとします
 （`jinen-v2-small` はフォールバック候補。コード自体はモデル名を固定しません）。
 
@@ -254,12 +256,11 @@ regsvr32 /u target\release\tsuzuri_tsf.dll
 - ライセンス: **CC BY-SA 4.0**（派生モデルも同一ライセンスで提供。表示・ShareAlike が必要。
   Tsuzuri 本体の MIT/Apache-2.0 は適用されません）。
 - 対応するソース: 学習・データ生成スクリプトと full 微調整設定のスナップショットを Release 資産
-  `tsuzuri-zenz-finetune-source-20261225.tar.gz` に同梱。
-- **配布方法とダウンロード制約**: v0.3.0 以降のインストーラに同梱するため、インストーラを入手すれば
-  認証なしでモデルが入る。private Release の単体資産（v0.2.0 以前）は認証なしでダウンロードできない。
-  サイドカーの自動ダウンロード URL は `model_download_url` / `TSUZURI_SIDECAR_MODEL_URL` で
-  設定できるが、認証ヘッダーを付与する機能はないため、private Release の資産 URL をそのまま
-  設定しても取得できない。公開ホスティングは総指揮/ユーザーの承認が必要。
+  `tsuzuri-zenz-finetune-source-20261225.tar.gz` に同梱（リポジトリの `packaging/models/` にもあり）。
+- モデルの直リンク: `https://github.com/Fogrexon/tsuzuri/releases/latest/download/zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`
+- **配布方法**: v0.3.0 以降のインストーラに同梱するため、インストーラを入手すれば認証なしで
+  モデルが入る。Release の単体 GGUF 資産も認証なしでダウンロードでき、`model_download_url` /
+  `TSUZURI_SIDECAR_MODEL_URL` にその直リンクを設定できる。
 
 出典・変更点・データクレジット・評価値・対応するソース（学習スクリプト）の詳細は
 [docs/MODEL_CARD.md](docs/MODEL_CARD.md) と [packaging/windows/NOTICES.txt](packaging/windows/NOTICES.txt)
@@ -280,19 +281,22 @@ regsvr32 /u target\release\tsuzuri_tsf.dll
   詳細は `packaging/windows/NOTICES.txt` を参照してください。
 - Rust 依存クレートのライセンスは `Cargo.lock` の各バージョンを参照してください。
 
-## 自動更新（未実装・将来課題）
+## 自動更新（リリース側）
 
-自動更新は**今回は実装していません**（2026-12-24 時点）。将来実装する場合の案:
+タグ `v*` を push すると、GitHub Actions（`.github/workflows/ci.yml` の `release` ジョブ）が
+ビルド・試験のあとに公開 Release を作り、自動更新用のマニフェストを生成・検証して添付します。
 
-- private GitHub Release の資産（`SHA256SUMS.txt` 付き）を更新確認の情報源とし、
-  ローカルに保存した更新用公開鍵で署名を検証する（`github.token` は利用者環境に置かない）。
-- ダウンロードした `tsuzuri-win.exe` / `tsuzuri_tsf.dll` を SHA-256 で検証してから、
-  TSF DLL を登録解除 → 差し替え → 再登録する。実行中の exe / TSF 使用アプリがある場合は
-  次回起動時に適用する。
-- ロールバック用に旧バージョンを保持し、失敗時は旧版へ戻す。更新の適用は利用者の同意を
-  前提にする。
-- 現行の CI（`.github/workflows/ci.yml`）はタグ `v*` で private Release を更新するところまでで、
-  クライアント側の更新機構は持たない。
+- マニフェスト: `https://github.com/Fogrexon/tsuzuri/releases/latest/download/latest.json`
+  （形式: `version`, `notes`, `pub_date`, `windows-x86_64: { url, sha256, size, signature }`）
+- 署名: **Ed25519**。`windows-x86_64.signature` はインストーラのバイト列に対する署名、
+  `latest.json.sig` は `latest.json` のバイト列に対する署名（いずれも標準 base64）。
+- 公開鍵（アプリに埋め込む値、生 32 バイトの base64）:
+  `kNkSLJQUf/n70yj7cNzMYWSJdo8NOb5wOurmVC7sYaY=`
+  （リポジトリの `packaging/updater/ed25519-public-key.txt` / `.pem`）。
+- 秘密鍵は GitHub Actions の secret `TSUZURI_UPDATE_SIGNING_KEY` にのみ置き、リポジトリには置きません。
+- 形式・検証手順・生成スクリプトは [packaging/updater/README.md](packaging/updater/README.md) を参照。
+  アプリ側は `latest.json` と `latest.json.sig` を取得して署名を検証し、ダウンロードした
+  インストーラの `sha256` / `size` / `signature` を検証してから適用します。
 
 ## 現状の制限・未実装事項
 
@@ -301,4 +305,3 @@ regsvr32 /u target\release\tsuzuri_tsf.dll
 - **タスクトレイ常駐・設定画面の制限**: T-10 自動 E2E は PASS 済み（設定保存後の即時ホットリロードは未実装で再起動反映）。
 - **GBNF 文法ファイルの直接指定**: `chat` 形式は OpenAI 互換 `response_format` (`json_schema`)、`jinen_zenz` 形式は `/v1/completions` 特殊トークン方式を使用。`llama.cpp` 独自 `grammar` フィールドの併用オプションは未実装。
 - **キーボード配列対応**: `win32_hook.rs` / `tsuzuri-tsf` は前景スレッドのキーボードレイアウトに基づく `ToUnicodeEx` 追従へ移行済み（JIS 配列記号 `_ @ [ ] : ; - ^ \` 等の単体テスト通過済み。Windows 実機での JIS レイアウト E2E 確認は未実施）。
-- **自動更新 未実装**: 上記「自動更新（未実装・将来課題）」を参照。
