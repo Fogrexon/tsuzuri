@@ -376,41 +376,6 @@ jobs:
       - name: Keyboard layout probe (temporary diagnostic)
         shell: pwsh
         run: |
-          $src = @'
-          using System;
-          using System.Runtime.InteropServices;
-          public class KbdProbe {
-            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayoutW(string id, uint flags);
-            [DllImport("user32.dll")] public static extern int GetKeyboardLayoutList(int n, [Out] IntPtr[] list);
-            [DllImport("user32.dll")] public static extern uint MapVirtualKeyExW(uint code, uint type, IntPtr hkl);
-            [DllImport("user32.dll")] public static extern int ToUnicodeEx(uint vk, uint scan, byte[] ks, [Out] char[] buf, int cch, uint flags, IntPtr hkl);
-            public static string Probe(IntPtr hkl, uint vk, uint scan, bool shift, uint flags) {
-              byte[] ks = new byte[256];
-              if (shift) { ks[0x10] = 0x80; ks[0xA0] = 0x80; }
-              char[] buf = new char[8];
-              int ret = ToUnicodeEx(vk, scan, ks, buf, 8, flags, hkl);
-              string r = ret < 0 ? "dead" : (ret == 0 ? "none" : new string(buf, 0, ret));
-              return "vk=0x" + vk.ToString("X2") + " scan=0x" + scan.ToString("X2") + " sh=" + shift + " fl=" + flags + " ret=" + ret + " -> [" + r + "]";
-            }
-          }
-          '@
-          Add-Type -TypeDefinition $src
-          $jis = [KbdProbe]::LoadKeyboardLayoutW('00000411', 1)
-          $us = [KbdProbe]::LoadKeyboardLayoutW('00000409', 1)
-          "jis=0x{0:X} us=0x{1:X}" -f $jis.ToInt64(), $us.ToInt64()
-          $hklList = New-Object IntPtr[] 64
-          $n = [KbdProbe]::GetKeyboardLayoutList(64, $hklList)
-          "layouts n=$n " + (($hklList[0..($n-1)] | ForEach-Object { '0x{0:X}' -f $_.ToInt64() }) -join ' ')
-          try { $kl = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411' -ErrorAction Stop; "klid00000411 LayoutFile=" + $kl.'Layout File' + " LayoutText=" + $kl.'Layout Text' } catch { "klid err: $_" }
-          foreach ($vk in 0xE2,0xC0,0xBA,0xBB,0xDE,0xDB,0xDD,0xBD,0xDC) {
-            $scan = [KbdProbe]::MapVirtualKeyExW([uint32]$vk, 0, $jis)
-            "JIS " + [KbdProbe]::Probe($jis, [uint32]$vk, $scan, $false, 4)
-            "JIS " + [KbdProbe]::Probe($jis, [uint32]$vk, $scan, $true, 4)
-            "US  " + [KbdProbe]::Probe($us, [uint32]$vk, $scan, $false, 4)
-          }
-          "JIS scan0 " + [KbdProbe]::Probe($jis, 0xBA, 0, $false, 4)
-          "JIS scan28 " + [KbdProbe]::Probe($jis, 0xBA, 0x28, $false, 4)
-          "JIS flags0 " + [KbdProbe]::Probe($jis, 0xBA, 0x28, $false, 0)
           Get-ChildItem 'C:\Windows\System32' -Filter 'KBD*.dll' -ErrorAction SilentlyContinue | ForEach-Object { "file=" + $_.Name + " " + $_.Length }
           try { Get-WindowsCapability -Online -ErrorAction Stop | Where-Object { $_.Name -match 'Japanese|Jpn' } | ForEach-Object { "cap=" + $_.Name + " state=" + $_.State } } catch { "cap err: $_" }
           foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts' -ErrorAction SilentlyContinue)) {
