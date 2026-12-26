@@ -297,6 +297,16 @@ Release の単体資産としても添付します（`model_download_url` の直
 - 形式・検証手順・生成スクリプトは [packaging/updater/README.md](packaging/updater/README.md) を参照。
   アプリ側は `latest.json` と `latest.json.sig` を取得して署名を検証し、ダウンロードした
   インストーラの `sha256` / `size` / `signature` を検証してから適用します。
+- `tsuzuri.toml` の `[update]` 設定例:
+
+```toml
+[update]
+auto_check = true                 # 起動時・check_interval_hours ごとに確認（既定 true）
+auto_apply = false                # 検証済み更新の自動適用（既定 false: 手動適用）
+manifest_url = "https://github.com/Fogrexon/tsuzuri/releases/latest/download/latest.json"
+check_interval_hours = 24
+# public_key_override = ""        # ローカル・CI の E2E 専用（通常は空のまま）
+```
 
 ## 現状の制限・未実装事項
 

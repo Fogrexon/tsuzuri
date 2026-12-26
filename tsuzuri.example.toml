@@ -88,6 +88,18 @@ health_interval_ms = 2000
 startup_timeout_ms = 30000
 max_restarts = 3
 
+[update]
+# 自動更新の確認（既定 true）。起動時と check_interval_hours ごとに latest.json を確認する
+auto_check = true
+# 検証済みの更新を自動でダウンロード・適用するか（既定 false: 手動で適用）
+auto_apply = false
+# 自動更新マニフェストの URL（未指定時はこの公開 Release の latest.json）
+manifest_url = "https://github.com/Fogrexon/tsuzuri/releases/latest/download/latest.json"
+# 確認間隔（時間、既定 24）
+check_interval_hours = 24
+# 公開鍵の上書き（ローカル・CI の E2E 試験専用。通常は空のまま）
+# public_key_override = ""
+
 [test]
 # [試験専用・既定 false] 外部ハーネス等からの LLKHF_INJECTED キー入力をフックで受理する
 # （Tsuzuri 自身の SendInput は dwExtraInfo 署名 0x54535a52 により常に除外）
