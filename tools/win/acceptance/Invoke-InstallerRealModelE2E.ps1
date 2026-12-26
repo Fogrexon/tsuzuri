@@ -367,6 +367,23 @@ function Get-FileSha {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
 }
 
+function Get-RegisteredTsfDll {
+    $p = ''
+    try { $p = [string](Get-ItemProperty -LiteralPath 'HKLM:\Software\Tsuzuri' -ErrorAction Stop).TsfDll } catch { }
+    if (-not $p) {
+        try { $p = [string](Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Classes\CLSID\$($script:CLSID)\InprocServer32" -ErrorAction Stop).'(default)' } catch { }
+    }
+    return $p
+}
+
+function Get-RemainingInstallFiles {
+    if (-not (Test-Path -LiteralPath $script:InstallDir)) { return @() }
+    $base = $script:InstallDir.TrimEnd('\')
+    return @(Get-ChildItem -LiteralPath $script:InstallDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+        $_.FullName.Substring($base.Length + 1)
+    })
+}
+
 function Read-TomlFlat {
     param([string]$Path)
     $map = @{}
@@ -576,10 +593,11 @@ try {
     $tipExists = Test-Path -LiteralPath $tipKey
     $inproc = ''
     if ($clsExists) { try { $inproc = (Get-ItemProperty -LiteralPath $clsKey).'(default)' } catch { } }
-    Add-Check -Id 'T-11I-06' -Case 'インストーラが同梱 TSF DLL を 64-bit regsvr32 で登録する（InprocServer32 = インストール先 DLL、CTF TIP）' `
-        -Pass ($clsExists -and $tipExists -and ($inproc -ieq $script:TsfDll)) `
-        -Expected ("InprocServer32=" + $script:TsfDll + " + CTF TIP LanguageProfile 0x00000411") `
-        -Actual ("cls=$clsExists tip=$tipExists inproc=[$inproc]")
+    $tsfRegNow = Get-RegisteredTsfDll
+    Add-Check -Id 'T-11I-06' -Case 'インストーラが同梱 TSF DLL を 64-bit regsvr32 で登録する（InprocServer32 = インストール先 DLL、TsfDll 記録、CTF TIP）' `
+        -Pass ($clsExists -and $tipExists -and ($inproc -ieq $script:TsfDll) -and ($tsfRegNow -ieq $script:TsfDll)) `
+        -Expected ("InprocServer32=" + $script:TsfDll + " / TsfDll=" + $script:TsfDll + " + CTF TIP LanguageProfile 0x00000411") `
+        -Actual ("cls=$clsExists tip=$tipExists inproc=[$inproc] TsfDll=[$tsfRegNow]")
 
     # 初回設定の自動生成
     $cfgExists = Test-Path -LiteralPath $script:ConfigPath
@@ -875,10 +893,11 @@ try {
             $script:OrigLangList = $null
         }
 
-        $tsfPathOk = ($tsfLoadedPath -and ($tsfLoadedPath -ieq $script:TsfDll))
-        Add-Check -Id 'T-11I-16' -Case '同梱 TSF DLL がメモ帳にロードされ（パスがインストール先 DLL）、TSF 経由で nihongo→日本語・ashita→明日 が確定する（生成設定 + 同梱モデル）' `
+        $tsfRegPath = Get-RegisteredTsfDll
+        $tsfPathOk = ($tsfLoadedPath -and ($tsfRegPath) -and ($tsfLoadedPath -ieq $tsfRegPath))
+        Add-Check -Id 'T-11I-16' -Case '同梱 TSF DLL がメモ帳にロードされ（パスが登録済み実パス）、TSF 経由で nihongo→日本語・ashita→明日 が確定する（生成設定 + 同梱モデル）' `
             -Pass ($tsfPathOk -and $tsfOk1 -and ($tsfOut1 -ceq '日本語') -and $tsfOk2 -and ($tsfOut2 -ceq '明日')) `
-            -Expected ('loadedPath=' + $script:TsfDll + '、edit=[日本語] / edit=[明日]') `
+            -Expected ('loadedPath=登録済み TsfDll=' + $tsfRegPath + '、edit=[日本語] / edit=[明日]') `
             -Actual ("loaded=[" + $tsfLoadedPath + "] nihongo=[" + $tsfOut1 + "] (" + [Math]::Round($tsfMs1, 1) + "ms) ashita=[" + $tsfOut2 + "] (" + [Math]::Round($tsfMs2, 1) + "ms) err=" + $tsfErr)
 
         $tsfMetricsSeen = ($null -ne $tsfM0 -and $null -ne $tsfM1 -and $null -ne $tsfM2 -and $tsfM0.Ok -and $tsfM1.Ok -and $tsfM2.Ok)
@@ -996,6 +1015,7 @@ try {
         }
         $cfgShaBeforeUp = Get-FileSha -Path $script:ConfigPath
         $learnShaBeforeUp = Get-FileSha -Path $script:LearningPath
+        $tsfRegBeforeUp = Get-RegisteredTsfDll
         $upInst = Start-Process -FilePath $script:Setup -ArgumentList '/S' -Wait -PassThru
         $upExit = $upInst.ExitCode
         $cfgShaAfterUp = Get-FileSha -Path $script:ConfigPath
@@ -1004,10 +1024,20 @@ try {
         try { $verAfterUp = (Get-ItemProperty -LiteralPath $script:UninstallKey).DisplayVersion } catch { }
         $clsAfterUp = Test-Path -LiteralPath $clsKey
         $cfgSentinel = ((Test-Path -LiteralPath $script:ConfigPath) -and ((Get-Content -LiteralPath $script:ConfigPath -Raw -Encoding UTF8) -match 'sentinel-t11i-upgrade'))
-        Add-Check -Id 'T-11I-21' -Case 'アップグレード（同じインストーラを再実行）で exit 0・既存の tsuzuri.toml / learning.json が上書きされない・TSF 再登録・Version 0.3.0' `
-            -Pass (($upExit -eq 0) -and ($cfgShaAfterUp -eq $cfgShaBeforeUp) -and ($learnShaAfterUp -eq $learnShaBeforeUp) -and $cfgSentinel -and $clsAfterUp -and ($verAfterUp -eq $ExpectedVersion)) `
-            -Expected 'exit 0、config/learning のハッシュ不変（sentinel 残存）、TSF CLSID 存在、DisplayVersion=0.3.0' `
-            -Actual ("exit=$upExit cfgUnchanged=$($cfgShaAfterUp -eq $cfgShaBeforeUp) learnUnchanged=$($learnShaAfterUp -eq $learnShaBeforeUp) sentinel=$cfgSentinel cls=$clsAfterUp ver=[$verAfterUp]")
+        # 登録済み実パス（TsfDll）の DLL が存在し、内容が同一（同一バージョンの再インストール）であること
+        $tsfRegAfterUp = Get-RegisteredTsfDll
+        $inprocAfterUp = ''
+        try { $inprocAfterUp = [string](Get-ItemProperty -LiteralPath $clsKey).'(default)' } catch { }
+        $tsfShaBeforeUp = ''
+        if ($tsfRegBeforeUp) { $tsfShaBeforeUp = Get-FileSha -Path $tsfRegBeforeUp }
+        $tsfShaAfterUp = if ($tsfRegAfterUp) { Get-FileSha -Path $tsfRegAfterUp } else { '<missing>' }
+        $tsfAfterUpOk = ($tsfRegAfterUp -and (Test-Path -LiteralPath $tsfRegAfterUp) -and ($tsfShaAfterUp -eq $tsfShaBeforeUp) -and ($inprocAfterUp -ieq $tsfRegAfterUp))
+        $remainingAfterUp = Get-RemainingInstallFiles
+        $badAfterUp = @($remainingAfterUp | Where-Object { $_ -notmatch '^tsuzuri_tsf[^\\]*\.dll$' })
+        Add-Check -Id 'T-11I-21' -Case 'アップグレード（同じインストーラを再実行）で exit 0・既存の tsuzuri.toml / learning.json が上書きされない・TSF が登録済み実パスで再登録・Version 0.3.0' `
+            -Pass (($upExit -eq 0) -and ($cfgShaAfterUp -eq $cfgShaBeforeUp) -and ($learnShaAfterUp -eq $learnShaBeforeUp) -and $cfgSentinel -and $clsAfterUp -and $tsfAfterUpOk -and ($verAfterUp -eq $ExpectedVersion)) `
+            -Expected 'exit 0、config/learning のハッシュ不変（sentinel 残存）、TSF CLSID 存在・InprocServer32=TsfDll・DLL ハッシュ不変、DisplayVersion=0.3.0' `
+            -Actual ("exit=$upExit cfgUnchanged=$($cfgShaAfterUp -eq $cfgShaBeforeUp) learnUnchanged=$($learnShaAfterUp -eq $learnShaBeforeUp) sentinel=$cfgSentinel cls=$clsAfterUp tsfReg=[$tsfRegAfterUp] tsfHashSame=$($tsfShaAfterUp -eq $tsfShaBeforeUp) inprocSame=$($inprocAfterUp -ieq $tsfRegAfterUp) nonTsfLeft=[" + ($badAfterUp -join ' ; ') + "] ver=[$verAfterUp]")
 
         # -------------------------------------------------------------------
         # アンインストール: 同梱物・TSF 登録・レジストリ削除、%APPDATA% は残す
@@ -1038,11 +1068,16 @@ try {
         $tipGone = -not (Test-Path -LiteralPath "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$($script:CLSID)")
         $cfgKept = ((Test-Path -LiteralPath $script:ConfigPath) -and ((Get-FileSha -Path $script:ConfigPath) -eq $cfgShaBeforeUn))
         $learnKept = ((Test-Path -LiteralPath $script:LearningPath) -and ((Get-FileSha -Path $script:LearningPath) -eq $learnShaBeforeUn))
-        $script:UninstallOk = (($unExit -eq 0) -and $dirGone -and ($leftFiles.Count -eq 0) -and $unRegGone -and $clsGone -and $tipGone -and $cfgKept -and $learnKept)
-        Add-Check -Id 'T-11I-22' -Case 'アンインストール（uninstall.exe /S）で同梱物（exe/TSF DLL/llama-server/GGUF/DLL/ドキュメント）・TSF 登録・レジストリが消え、%APPDATA%\tsuzuri の設定と学習辞書は残る' `
+        # ロックされた TSF DLL は再起動時削除予約（Delete /REBOOTOK）で残ることがある。
+        # 許容する残存は tsuzuri_tsf*.dll のみ。それ以外のファイルが残っていれば FAIL。
+        $remainingAfterUn = Get-RemainingInstallFiles
+        $nonTsfLeft = @($remainingAfterUn | Where-Object { $_ -notmatch '^tsuzuri_tsf[^\\]*\.dll$' })
+        $tsfLeft = @($remainingAfterUn | Where-Object { $_ -match '^tsuzuri_tsf[^\\]*\.dll$' })
+        $script:UninstallOk = (($unExit -eq 0) -and ($nonTsfLeft.Count -eq 0) -and $unRegGone -and $clsGone -and $tipGone -and $cfgKept -and $learnKept)
+        Add-Check -Id 'T-11I-22' -Case 'アンインストール（uninstall.exe /S）で同梱物・TSF 登録・レジストリが消え（残るのはロックされた tsuzuri_tsf*.dll の再起動時削除予約のみ）、%APPDATA%\tsuzuri の設定と学習辞書は残る' `
             -Pass $script:UninstallOk `
-            -Expected 'exit 0、インストール先ディレクトリ消滅、TSF CLSID/TIP 消滅、Uninstall キー消滅、tsuzuri.toml と learning.json は存在しハッシュ不変' `
-            -Actual ("exit=$unExit dirGone=$dirGone left=[" + ($leftFiles -join ' ; ') + "] unRegGone=$unRegGone clsGone=$clsGone tipGone=$tipGone cfgKept=$cfgKept learnKept=$learnKept")
+            -Expected 'exit 0、残存ファイルは tsuzuri_tsf*.dll のみ（他は削除済み）、TSF CLSID/TIP 消滅、Uninstall キー消滅、tsuzuri.toml と learning.json は存在しハッシュ不変' `
+            -Actual ("exit=$unExit dirGone=$dirGone remaining=[" + ($remainingAfterUn -join ' ; ') + "] nonTsfLeft=[" + ($nonTsfLeft -join ' ; ') + "] tsfLeft=[" + ($tsfLeft -join ' ; ') + "] unRegGone=$unRegGone clsGone=$clsGone tipGone=$tipGone cfgKept=$cfgKept learnKept=$learnKept")
     } else {
         Add-Case -Id 'T-11I-08..22' -Case '生成設定が期待どおりでないため、以降のテストを実行できません' -Status 'FAIL' -Actual 'config not generated as expected'
     }
@@ -1087,10 +1122,12 @@ try {
 
 # 後片付け確認（%APPDATA% 復元・インストール除去）
 $restoreDetail = "configBackup=" + $(if ($script:ConfigBackup) { 'restored' } else { 'none' }) + " learningBackup=" + $(if ($script:LearningBackup) { 'restored' } else { 'none' })
-Add-Check -Id 'T-11I-23' -Case '後片付け: インストールが除去され、%APPDATA% はテスト前の状態に戻っている' `
-    -Pass ((-not (Test-Path -LiteralPath $script:InstallDir)) -and (Test-Path -LiteralPath $script:OutDir)) `
-    -Expected 'インストール先ディレクトリなし、%APPDATA% 退避ファイル復元済み（退避が無ければ削除）' `
-    -Actual ("installDirExists=" + (Test-Path -LiteralPath $script:InstallDir) + " " + $restoreDetail)
+$finalLeft = Get-RemainingInstallFiles
+$finalNonTsf = @($finalLeft | Where-Object { $_ -notmatch '^tsuzuri_tsf[^\\]*\.dll$' })
+Add-Check -Id 'T-11I-23' -Case '後片付け: インストールは除去され（残るのは再起動時削除予約の tsuzuri_tsf*.dll のみ）、%APPDATA% はテスト前の状態に戻っている' `
+    -Pass (($finalNonTsf.Count -eq 0) -and (Test-Path -LiteralPath $script:OutDir)) `
+    -Expected 'インストール先に残るのは tsuzuri_tsf*.dll のみ、%APPDATA% 退避ファイル復元済み（退避が無ければ削除）' `
+    -Actual ("remaining=[" + ($finalLeft -join ' ; ') + "] nonTsfLeft=[" + ($finalNonTsf -join ' ; ') + "] " + $restoreDetail)
 
 # ---------------------------------------------------------------------------
 # 出力

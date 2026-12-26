@@ -270,6 +270,23 @@ function Get-FileSha {
     if (-not (Test-Path -LiteralPath $Path)) { return '<missing>' }
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
 }
+
+function Get-RegisteredTsfDll {
+    $p = ''
+    try { $p = [string](Get-ItemProperty -LiteralPath 'HKLM:\Software\Tsuzuri' -ErrorAction Stop).TsfDll } catch { }
+    if (-not $p) {
+        try { $p = [string](Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Classes\CLSID\$($script:CLSID)\InprocServer32" -ErrorAction Stop).'(default)' } catch { }
+    }
+    return $p
+}
+
+function Get-RemainingInstallFiles {
+    if (-not (Test-Path -LiteralPath $script:InstallDir)) { return @() }
+    $base = $script:InstallDir.TrimEnd('\')
+    return @(Get-ChildItem -LiteralPath $script:InstallDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+        $_.FullName.Substring($base.Length + 1)
+    })
+}
 function Get-Http {
     param([string]$Url, [int]$TimeoutMs = 5000)
     try {
@@ -533,13 +550,14 @@ try {
     $verNew = Wait-InstalledVersion -Version $NewVersion -TimeoutSec 120
     $newAppProc = Wait-TsuzuriProcess -TimeoutSec 30 -ExcludePid $oldPid
     $newExeSha = Get-FileSha -Path $script:Exe
-    $newTsfSha = Get-FileSha -Path $script:TsfDll
+    $newTsfPath = Get-RegisteredTsfDll
+    $newTsfSha = if ($newTsfPath) { Get-FileSha -Path $newTsfPath } else { '<missing>' }
     $helperGone = $true
     for ($k = 0; $k -lt 50; $k++) { if (-not (Get-Process -Name 'tsuzuri-update-helper' -ErrorAction SilentlyContinue)) { $helperGone = $true; break }; $helperGone = $false; Start-Sleep -Milliseconds 200 }
     Add-Check -Id 'T-12-06' -Case 'トレイの「vX に更新...」(WM_COMMAND 1006) で署名検証・SHA-256 検証を通して新版へ自己更新し、新版が起動する' `
-        -Pass ($exited -and $verNew -and ($newExeSha -eq $NewExeSha256) -and ($newTsfSha -eq $NewTsfSha256) -and ($null -ne $newAppProc)) `
-        -Expected ("installed version " + $NewVersion + " / exe sha=" + $NewExeSha256 + " / tsf sha=" + $NewTsfSha256 + " / 新版プロセス起動") `
-        -Actual ("oldExited=$exited installed=[" + (Get-InstalledVersion) + "] exeSha=$newExeSha tsfSha=$newTsfSha newAppPid=" + $(if ($newAppProc) { $newAppProc.Id } else { 'none' }) + " helperGone=$helperGone") `
+        -Pass ($exited -and $verNew -and ($newExeSha -eq $NewExeSha256) -and ($newTsfPath) -and (Test-Path -LiteralPath $newTsfPath) -and ($newTsfSha -eq $NewTsfSha256) -and ($null -ne $newAppProc)) `
+        -Expected ("installed version " + $NewVersion + " / exe sha=" + $NewExeSha256 + " / 登録済み TSF DLL sha=" + $NewTsfSha256 + " / 新版プロセス起動") `
+        -Actual ("oldExited=$exited installed=[" + (Get-InstalledVersion) + "] exeSha=$newExeSha tsfRegPath=[$newTsfPath] tsfSha=$newTsfSha newAppPid=" + $(if ($newAppProc) { $newAppProc.Id } else { 'none' }) + " helperGone=$helperGone") `
         -Detail ("elapsedSec=" + [Math]::Round($swEx.Elapsed.TotalSeconds, 1))
 
     $cfgHashAfter = Get-FileSha -Path $script:ConfigPath
@@ -605,15 +623,16 @@ try {
         for ($k = 0; $k -lt 100; $k++) { if (-not (Get-Process -Name 'tsuzuri-update-helper' -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 200 }
         $rbVer = Get-InstalledVersion
         $rbExeSha = Get-FileSha -Path $script:Exe
-        $rbTsfSha = Get-FileSha -Path $script:TsfDll
+        $rbTsfPath = Get-RegisteredTsfDll
+        $rbTsfSha = if ($rbTsfPath) { Get-FileSha -Path $rbTsfPath } else { '<missing>' }
         $rbApp = Wait-TsuzuriProcess -TimeoutSec 30 -ExcludePid $oldPid3
         $cfgHashAfterRb = Get-FileSha -Path $script:ConfigPath
         $learnHashAfterRb = Get-FileSha -Path $script:LearningPath
-        $rbOk = ($foundBroken -and $exited3 -and ($rbDlg -ne [IntPtr]::Zero) -and ($rbDlgText -match 'ロールバック') -and ($rbVer -eq $NewVersion) -and ($rbExeSha -eq $NewExeSha256) -and ($rbTsfSha -eq $NewTsfSha256) -and ($null -ne $rbApp) -and ($cfgHashAfterRb -eq $cfgHashBeforeRb) -and ($learnHashAfterRb -eq $learnHashBeforeRb))
+        $rbOk = ($foundBroken -and $exited3 -and ($rbDlg -ne [IntPtr]::Zero) -and ($rbDlgText -match 'ロールバック') -and ($rbVer -eq $NewVersion) -and ($rbExeSha -eq $NewExeSha256) -and ($rbTsfPath) -and (Test-Path -LiteralPath $rbTsfPath) -and ($rbTsfSha -eq $NewTsfSha256) -and ($null -ne $rbApp) -and ($cfgHashAfterRb -eq $cfgHashBeforeRb) -and ($learnHashAfterRb -eq $learnHashBeforeRb))
         Add-Check -Id 'T-12-09' -Case 'ロールバック drill: 壊した新版（exit 1）の適用に失敗すると旧版（直前の版）へ戻り、エラーダイアログが出て、設定・学習辞書は保持される' `
             -Pass $rbOk `
             -Expected ("インストール版 " + $NewVersion + " のまま / exe sha=" + $NewExeSha256 + " / アプリ再起動 / config・learning 不変 / 「ロールバック」ダイアログ") `
-            -Actual ("foundBroken=$foundBroken appExited=$exited3 dialog=$($rbDlg -ne [IntPtr]::Zero) installed=[$rbVer] exeSha=$rbExeSha tsfSha=$rbTsfSha appRunning=$($null -ne $rbApp) cfgSame=$($cfgHashAfterRb -eq $cfgHashBeforeRb) learnSame=$($learnHashAfterRb -eq $learnHashBeforeRb)") `
+            -Actual ("foundBroken=$foundBroken appExited=$exited3 dialog=$($rbDlg -ne [IntPtr]::Zero) installed=[$rbVer] exeSha=$rbExeSha tsfRegPath=[$rbTsfPath] tsfSha=$rbTsfSha appRunning=$($null -ne $rbApp) cfgSame=$($cfgHashAfterRb -eq $cfgHashBeforeRb) learnSame=$($learnHashAfterRb -eq $learnHashBeforeRb)") `
             -Detail ("dialogText=[" + $rbDlgText + "]")
         # ロールバック後のアプリを止める
         if ($rbApp) {
@@ -675,10 +694,12 @@ try {
     } catch { Diag ("restore err: " + $_) }
 }
 
-Add-Check -Id 'T-12-11' -Case '後片付け: テスト用アプリ・HTTP サーバが止まり、インストールは除去され、%APPDATA% は元に戻っている' `
-    -Pass ((-not (Test-Path -LiteralPath $script:InstallDir)) -and (@(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count -eq 0)) `
-    -Expected 'インストール先なし・残存プロセスなし' `
-    -Actual ("installDirExists=$(Test-Path $script:InstallDir) leftoverProcs=" + @(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count)
+$finalLeft = Get-RemainingInstallFiles
+$finalNonTsf = @($finalLeft | Where-Object { $_ -notmatch '^tsuzuri_tsf[^\\]*\.dll$' })
+Add-Check -Id 'T-12-11' -Case '後片付け: テスト用アプリ・HTTP サーバが止まり、インストールは除去され（残るのは再起動時削除予約の tsuzuri_tsf*.dll のみ）、%APPDATA% は元に戻っている' `
+    -Pass (($finalNonTsf.Count -eq 0) -and (@(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count -eq 0)) `
+    -Expected '残存ファイルは tsuzuri_tsf*.dll のみ・残存プロセスなし' `
+    -Actual ("remaining=[" + ($finalLeft -join ' ; ') + "] nonTsfLeft=[" + ($finalNonTsf -join ' ; ') + "] leftoverProcs=" + @(Get-Process -Name 'tsuzuri-win', 'tsuzuri-update-helper', 'llama-server' -ErrorAction SilentlyContinue).Count)
 
 # ---------------------------------------------------------------------------
 # 出力
