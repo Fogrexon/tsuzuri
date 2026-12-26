@@ -19,7 +19,8 @@ tsuzuri (Cargo workspace)
 │   ├── config.rs         # tsuzuri.toml / 環境変数ローダー（既定URL・モデル名なし）
 │   └── frontend.rs       # OS フロントエンド境界 trait (TextOutputSink / InputFrontend)
 ├── crates/tsuzuri-win    # Phase 1 最小縦串フロントエンド（#[cfg(windows)] 分離）
-│   ├── win32_hook.rs     # WH_KEYBOARD_LL + SendInput(KEYEVENTF_UNICODE) + 試験用注入受理
+│   ├── win32_hook.rs     # WH_KEYBOARD_LL + ToUnicodeEx 配列追従 + SendInput(KEYEVENTF_UNICODE) + 試験用注入受理
+│   ├── key_layout.rs     # OS 非依存の ToUnicodeEx 境界・JIS/US 記号変換モデル
 │   ├── candidate_ui.rs   # Win32 非アクティブ常駐ポップアップ候補ウィンドウ（GDI）
 │   ├── tray_ui.rs        # Win32 タスクトレイ常駐アイコン（有効/無効・設定・サイドカー状態・終了）
 │   ├── settings_ui.rs    # Win32 設定画面（%APPDATA%\tsuzuri\tsuzuri.toml 編集・保存）
@@ -29,11 +30,12 @@ tsuzuri (Cargo workspace)
 │   ├── single_instance.rs# Win32 名前付き Mutex による二重起動防止
 │   └── simulator.rs      # 非 Windows でも縦串検証できる CLI シミュレータ (--sim)
 └── crates/tsuzuri-tsf    # Phase 2 TSF TIP COM in-proc DLL（cdylib + rlib）
-    ├── guid.rs           # CLSID_TSUZURI_TIP / GUID_TSUZURI_PROFILE
-    ├── bridge.rs         # TSF 向け OS 非依存ブリッジ (TsfTipCore / TsfEditCollector)
+    ├── guid.rs           # CLSID_TSUZURI_TIP / GUID_TSUZURI_PROFILE / DisplayAttribute GUIDs
+    ├── display_attr.rs   # OS 非依存の未確定下線属性仕様（Composing=点線 / Converting=太実線）
+    ├── bridge.rs         # TSF 向け OS 非依存ブリッジ (TsfTipCore / TsfEditCollector / ToUnicodeEx 境界)
     ├── popup_model.rs    # TSF 候補ポップアップの表示判定・レイアウト・画面クランプ
     ├── popup_win.rs      # #[cfg(windows)] TSF 向け非アクティブ GDI 候補ポップアップウィンドウ
-    └── com_tip.rs        # #[cfg(windows)] ITfTextInputProcessor / ITfKeyEventSink / ITfEditSession / COM exports
+    └── com_tip.rs        # #[cfg(windows)] ITfTextInputProcessor / ITfKeyEventSink / ITfDisplayAttributeProvider / ITfEditSession / COM exports
 ```
 
 ### データフロー
@@ -262,8 +264,8 @@ regsvr32 /u target\release\tsuzuri_tsf.dll
 ## 現状の制限・未実装事項
 
 - **低レベルフックの制限（SPEC §9 参照）**: `tsuzuri-win` は管理者権限アプリ（UIPI）・一部ゲーム/RDP/UAC 画面では動作せず、Chromium/Electron 等でキャレット座標が取れない場合はマウスカーソル付近へフォールバックします。
-- **TSF 側の未実装・未検証項目**: `crates/tsuzuri-tsf` には非アクティブ候補ポップアップ UI（`popup_win.rs`）を実装済み。`ITfDisplayAttributeProvider`（未確定下線属性）は未実装。VSCode での TSF 自動化テストはランナー未導入のため未実施。
-- **タスクトレイ常駐・設定画面の Windows 実機目視検証未実施**: `tray_ui.rs` / `settings_ui.rs` はクロスビルドおよび設定モデル単体テストまで完了。Windows 実機での操作目視確認は未実施（設定保存後の即時ホットリロードは未実装で再起動反映）。
+- **TSF 側の未検証項目**: `crates/tsuzuri-tsf` には非アクティブ候補ポップアップ UI（`popup_win.rs`）および `ITfDisplayAttributeProvider`（未確定下線属性: Composing 点線 / Converting 太実線）を実装済み。`ITfDisplayAttributeProvider` の Windows 実機下線目視確認と、VSCode での TSF 自動化テスト（ランナー未導入）は未実施。
+- **タスクトレイ常駐・設定画面の制限**: T-10 自動 E2E は PASS 済み（設定保存後の即時ホットリロードは未実装で再起動反映）。
 - **GBNF 文法ファイルの直接指定**: `chat` 形式は OpenAI 互換 `response_format` (`json_schema`)、`jinen_zenz` 形式は `/v1/completions` 特殊トークン方式を使用。`llama.cpp` 独自 `grammar` フィールドの併用オプションは未実装。
-- **キーボード配列対応**: `win32_hook.rs` / `tsuzuri-tsf` の VK→文字変換は基本英数・主要記号の最小実装（JIS 配列固有の記号配置や `ToUnicodeEx` による厳密な配列追従は未実装）。
+- **キーボード配列対応**: `win32_hook.rs` / `tsuzuri-tsf` は前景スレッドのキーボードレイアウトに基づく `ToUnicodeEx` 追従へ移行済み（JIS 配列記号 `_ @ [ ] : ; - ^ \` 等の単体テスト通過済み。Windows 実機での JIS レイアウト E2E 確認は未実施）。
 - **自動更新 未実装**: 上記「自動更新（未実装・将来課題）」を参照。
