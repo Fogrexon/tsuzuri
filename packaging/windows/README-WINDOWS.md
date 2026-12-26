@@ -17,7 +17,7 @@
 | 種類 | 場所 |
 |---|---|
 | 常駐フック | `%ProgramFiles%\Tsuzuri\tsuzuri-win.exe` |
-| TSF TIP DLL | `%ProgramFiles%\Tsuzuri\tsuzuri_tsf.dll` |
+| TSF TIP DLL | `%ProgramFiles%\Tsuzuri\tsuzuri_tsf.dll`（使用中で上書きできない場合は `tsuzuri_tsf-<version>.dll` などの別名。登録先は `HKLM\Software\Tsuzuri\TsfDll`） |
 | llama.cpp サイドカー | `%ProgramFiles%\Tsuzuri\llama-server.exe` と必要な DLL（ggml / llama / mtmd / libomp / VC++ ランタイム） |
 | モデル | `%ProgramFiles%\Tsuzuri\models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf` |
 | ユーザー設定 | `%APPDATA%\tsuzuri\tsuzuri.toml` |
@@ -96,14 +96,19 @@ GPU のない GitHub Actions `windows-latest`（4 vCPU）での実測です。GP
 ## アップグレード
 
 - 新しいインストーラを実行すると、同じ場所へプログラム・llama.cpp・モデルを上書きし、
-  TSF DLL を登録解除 → 差し替え → 再登録します。
+  TSF DLL を登録解除 → 新しい DLL を配置 → 再登録します。
 - `%APPDATA%\tsuzuri\tsuzuri.toml` と `learning.json` は保持されます。
 - v0.2.0 以前からアップグレードした場合、既存の `tsuzuri.toml`（例のコピーで endpoint / model が空のまま）は
   上書きされません。同梱モデルを使うには、設定画面でサイドカーを有効にして保存するか、
   `%APPDATA%\tsuzuri\tsuzuri.toml` を削除してからインストーラを再実行して自動生成させてください。
-- **実行中の `tsuzuri-win.exe`、`llama-server.exe`、TSF TIP を使っているアプリ
-  （メモ帳・ブラウザ等）をすべて終了してから**インストーラを実行してください。
-  DLL やモデルが使用中だと差し替えに失敗します。アップグレード後にアプリを再起動してください。
+- 実行中の `tsuzuri-win.exe` と `llama-server.exe` は終了してからインストーラを実行してください
+  （モデルや exe の差し替えのため）。
+- TSF TIP の DLL（`tsuzuri_tsf*.dll`）は explorer.exe や各アプリにロードされていることがあります。
+  ロード中は同じファイルを上書きできないため、インストーラは新しい DLL を
+  `tsuzuri_tsf-<version>.dll` のような別名で配置し、TSF の登録（`HKLM\Software\Tsuzuri\TsfDll`）を
+  新しいファイルに切り替えます。**再起動は不要**で、新しく起動するアプリからは新しい DLL が
+  使われます（既に起動中のアプリは再起動後に切り替わります）。古い DLL は再起動時に削除されます。
+- TSF を使っているアプリ（メモ帳・ブラウザ等）は終了していなくてもアップグレードできます。
 
 ## アンインストール
 
@@ -111,14 +116,22 @@ GPU のない GitHub Actions `windows-latest`（4 vCPU）での実測です。GP
   `%ProgramFiles%\Tsuzuri\uninstall.exe` から削除できます（サイレント実行は `uninstall.exe /S`）。
 - TSF の登録を解除（64-bit `regsvr32 /u /s`）し、プログラム・llama.cpp・モデル・
   ドキュメント、スタートメニューのショートカット、マシン側の登録情報を削除します。
+- TSF TIP の DLL（`tsuzuri_tsf*.dll`）が explorer.exe や他アプリにロードされている場合、
+  そのファイルはすぐには削除できません。この場合は削除を再起動時に予約し、
+  「使用中の tsuzuri_tsf*.dll は再起動後に削除されます」と表示します（サイレント実行では
+  ダイアログを出さず、自動再起動もしません）。インストール先に残るのはその DLL だけで、
+  再起動すると消えます。
 - **ユーザー設定と学習辞書（`%APPDATA%\tsuzuri`）は自動では削除しません。**
   完全に削除したい場合は `%APPDATA%\tsuzuri` を手動で削除してください。
 
 ## 手動での TSF 登録・解除（管理者コマンドプロンプト）
 
 ```cmd
-regsvr32 "%ProgramFiles%\Tsuzuri\tsuzuri_tsf.dll"
-regsvr32 /u "%ProgramFiles%\Tsuzuri\tsuzuri_tsf.dll"
+rem 登録されている TSF DLL の実パスを確認する
+reg query "HKLM\Software\Tsuzuri" /v TsfDll
+rem 表示されたパスを指定して登録・解除する（例: %ProgramFiles%\Tsuzuri\tsuzuri_tsf-0.3.1.dll）
+regsvr32 "<上で表示されたパス>"
+regsvr32 /u "<上で表示されたパス>"
 ```
 
 ## 現在の制限

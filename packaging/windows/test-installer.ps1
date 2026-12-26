@@ -76,12 +76,16 @@ function Assert-TsfRegistered {
     if (-not (Test-Path $clsidKey)) { throw "TSF CLSID key missing: $clsidKey" }
     if (-not (Test-Path $inprocKey)) { throw "TSF InprocServer32 key missing: $inprocKey" }
     $server = (Get-Item $inprocKey).GetValue("")
-    if ($server -ne $dll) { throw "TSF InprocServer32 default value mismatch: '$server' (expected '$dll')" }
+    if (-not $server) { throw "TSF InprocServer32 default value is empty" }
+    if (-not (Test-Path -LiteralPath $server -PathType Leaf)) { throw "TSF InprocServer32 points at a missing file: $server" }
     $tm = (Get-Item $inprocKey).GetValue("ThreadingModel")
     if ($tm -ne "Apartment") { throw "TSF ThreadingModel unexpected: '$tm'" }
     if (-not (Test-Path $tipKey)) { throw "TSF TIP key missing: $tipKey" }
     if (-not (Test-Path $languageProfileKey)) { throw "TSF language profile key missing: $languageProfileKey" }
-    Write-Host "TSF registered: $dll"
+    $registered = (Get-ItemProperty -LiteralPath "HKLM:\Software\Tsuzuri").TsfDll
+    if ($registered -ne $server) { throw "HKLM\Software\Tsuzuri\TsfDll '$registered' != InprocServer32 '$server'" }
+    Write-Host "TSF registered: $server"
+    return $server
 }
 
 function Assert-TsfUnregistered {
@@ -114,7 +118,8 @@ try {
     if (-not (Test-Path $uninstallKey)) { throw "Uninstall registry key missing: $uninstallKey" }
 
     # 2) TSF COM DLL is registered (CLSID / InprocServer32 / TSF language profile)
-    Assert-TsfRegistered
+    $registeredDll = Assert-TsfRegistered
+    if ($registeredDll -ine $dll) { throw "Fresh install registered an unexpected TSF DLL path: $registeredDll (expected $dll)" }
 
     # 2b) Bundled sidecar (llama.cpp + model) and license/doc files are installed
     foreach ($f in @(
@@ -205,7 +210,59 @@ try {
     if ((Get-Content $config -Raw) -ne $userConfig) { throw "Uninstall removed user config" }
     if ((Get-Content $learning -Raw) -ne $userLearning) { throw "Uninstall removed learning.json" }
 
-    Write-Host "INSTALLER TEST OK: silent install with bundled sidecar/model, default config generation, TSF registration, shortcut, upgrade preservation, uninstall (bundled files removed; TSF unregistered; user data kept)"
+    # 8) Locked TSF DLL: simulate a TSF host (explorer.exe etc.) holding tsuzuri_tsf.dll
+    #    by loading it into this process. Reinstall must register a NEW DLL file without
+    #    requiring a reboot; uninstall must still unregister and remove everything it can,
+    #    leaving only the locked DLL(s) pending deletion at the next reboot.
+    if (-not ('TsuzuriLockTest.Native' -as [type])) {
+        Add-Type -Namespace TsuzuriLockTest -Name Native -MemberDefinition @'
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr LoadLibraryW(string lpLibFileName);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool FreeLibrary(IntPtr hModule);
+'@
+    }
+    $p = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
+    if ($p.ExitCode -ne 0) { throw "fresh install before lock test exited with $($p.ExitCode)" }
+    if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "tsuzuri_tsf.dll missing before lock test" }
+    $lockedPath = $dll
+    $h = [TsuzuriLockTest.Native]::LoadLibraryW($lockedPath)
+    if ($h -eq [IntPtr]::Zero) { throw "LoadLibraryW failed for $lockedPath (error $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()))" }
+    try {
+        $p = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
+        if ($p.ExitCode -ne 0) { throw "installer with locked TSF DLL exited with $($p.ExitCode)" }
+        $newDll = Assert-TsfRegistered
+        if ($newDll -ieq $lockedPath) { throw "locked TSF DLL was not replaced by a new file path (still $newDll)" }
+        if (-not (Test-Path -LiteralPath $lockedPath -PathType Leaf)) { throw "locked old TSF DLL disappeared unexpectedly" }
+        $oldHash = (Get-FileHash -LiteralPath $lockedPath -Algorithm SHA256).Hash.ToLower()
+        $newHash = (Get-FileHash -LiteralPath $newDll -Algorithm SHA256).Hash.ToLower()
+        if ($oldHash -ne $newHash) { throw "new TSF DLL hash differs from the built DLL" }
+        Write-Host "locked-DLL upgrade OK: registered $newDll (old $lockedPath stays until reboot)"
+
+        # Uninstall while the old DLL is still loaded.
+        $un = Start-Process -FilePath $uninstaller -ArgumentList "/S" -PassThru -Wait
+        if ($un.ExitCode -ne 0) { throw "uninstall with locked TSF DLL exited with $($un.ExitCode)" }
+        Assert-TsfUnregistered
+        if (Test-Path $uninstallKey) { throw "Uninstall registry key still present after locked uninstall" }
+        if (Test-Path $exe) { throw "exe still present after locked uninstall" }
+        if (Test-Path $modelFile) { throw "model still present after locked uninstall" }
+        if (Test-Path $uninstaller) { throw "uninstall.exe still present after locked uninstall" }
+        if ((Get-Content $config -Raw) -ne $userConfig) { throw "locked uninstall removed user config" }
+        if ((Get-Content $learning -Raw) -ne $userLearning) { throw "locked uninstall removed learning.json" }
+        $remaining = @(Get-ChildItem -LiteralPath $installDir -Recurse -File -ErrorAction SilentlyContinue)
+        foreach ($r in $remaining) {
+            if ($r.Name -notlike 'tsuzuri_tsf*.dll') { throw "unexpected leftover after locked uninstall: $($r.FullName)" }
+        }
+        Write-Host ("locked-DLL uninstall OK: remaining pending-reboot file(s): " + (($remaining | ForEach-Object { $_.Name }) -join ', '))
+    } finally {
+        [void][TsuzuriLockTest.Native]::FreeLibrary($h)
+    }
+    # The locked DLL is scheduled for deletion at the next reboot; remove it now that it is unloaded
+    # so the CI runner is left clean.
+    if (Test-Path -LiteralPath $installDir) { Remove-Item -LiteralPath $installDir -Recurse -Force }
+    if (Test-Path -LiteralPath $installDir) { throw "failed to remove install dir after lock test: $installDir" }
+
+    Write-Host "INSTALLER TEST OK: silent install with bundled sidecar/model, default config generation, TSF registration, shortcut, upgrade preservation, uninstall, locked TSF DLL upgrade/uninstall (bundled files removed; TSF unregistered; user data kept)"
 }
 finally {
     # Leave the runner clean

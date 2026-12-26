@@ -92,7 +92,7 @@ NSIS 3.x（Unicode 対応）を使います。導入後は `makensis -VERSION` �
 | 同梱物 | `tsuzuri-win.exe`、`tsuzuri_tsf.dll`、`llama-server.exe` と必要な DLL（`llama-*.dll`, `ggml*.dll`, `mtmd.dll`, `libomp.dll`, `ggml-cpu-*.dll`）、VC++ ランタイム DLL、`models\zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf`、`NOTICES.txt`、`MODEL_CARD.md`、`LICENSE-*.txt`、`README*.md`、`tsuzuri.example.toml` |
 | llama.cpp | b13712 公式 Windows **CPU x64** ビルド（理由・実測は [LLAMA_BUILD.md](LLAMA_BUILD.md)）。Vulkan ビルドは GPU なしランナーで Vulkan が使われず CPU と同等だったため採用しない |
 | VC++ ランタイム | `msvcp140.dll` / `vcruntime140.dll` / `vcruntime140_1.dll`（存在すれば `msvcp140_1/2`・`concrt140` も）をビルド環境の `System32` から同梱（Microsoft の再配布条項に従う） |
-| TSF DLL | `tsuzuri_tsf.dll` を同梱し、インストール時に 64-bit `regsvr32.exe /s` で登録。アップグレード時は旧 DLL を `/u /s` で解除 → 上書き → 再登録。アンインストール時も `/u /s` |
+| TSF DLL | `tsuzuri_tsf.dll` を同梱し、インストール時に 64-bit `regsvr32.exe /s` で登録（実パスは `HKLM\Software\Tsuzuri\TsfDll`）。**ロック対策**: TSF DLL は explorer.exe 等にロードされると上書き・削除できないため、旧 DLL を `/u /s` で解除したあと、`tsuzuri_tsf.dll` がロックされていれば `tsuzuri_tsf-<version>[-N].dll` に新しい DLL を置いて再登録する。ロックされた旧ファイルは `Delete /REBOOTOK` で再起動時に削除（NSIS の再起動フラグは `SetRebootFlag false` で消し、サイレント時に自動再起動しない）。アンインストールも同様に `/u /s` 後に全 `tsuzuri_tsf*.dll` を削除し、ロック分は再起動時削除を予約して画面に表示する |
 | ユーザー設定 | インストールしたユーザーの `%APPDATA%\tsuzuri\tsuzuri.toml`。**初回のみ**、同梱の `llama-server.exe` とモデルの絶対パスを指す設定（`[engine]` model / `prompt_format = "jinen_zenz"` / `endpoint = "http://127.0.0.1:18080"`、`[sidecar]` enabled / binary_path / model_path / model_sha256 / port 18080 / extra_args）を生成する。既存の設定は上書きしない |
 | 学習辞書 | 各ユーザーの `%APPDATA%\tsuzuri\learning.json`（コード側の既定のまま） |
 | スタートメニュー | インストールしたユーザーの `Tsuzuri.lnk`。`--config "%APPDATA%\tsuzuri\tsuzuri.toml"` 付きで起動 |
@@ -111,6 +111,11 @@ NSIS 3.x（Unicode 対応）を使います。導入後は `makensis -VERSION` �
 - 登録解除はアップグレード時に必ず一度行うが、旧 DLL が未登録でも失敗は無視して続行する。
   **新 DLL の登録が失敗した場合はインストールを中止**し、メッセージを出す（サイレント時は
   ダイアログを出さず終了コードのみ）。
+- アップグレードで新しい DLL を別名にした場合、新しく起動するアプリは新しい DLL を使う。
+  既に起動中のアプリ（explorer 等）は再起動後に切り替わる。再起動なしで TSF の登録は
+  新 DLL に切り替わっている。
+- アンインストール時、ロックされた `tsuzuri_tsf*.dll` だけはインストール先に残り、
+  再起動時に削除される（`PendingFileRenameOperations`）。
 - 初回設定の `binary_path` / `model_path` は TOML のリテラル文字列（単一引用符）で書く。
   インストール先に単一引用符が含まれる場合は手動で設定し直す必要がある。
 - 初回設定は「インストーラを実行した（昇格した）ユーザー」の `%APPDATA%` に書かれる。

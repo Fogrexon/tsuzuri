@@ -154,17 +154,58 @@ FunctionEnd
 Section "Tsuzuri (required)" SecMain
   SectionIn RO
 
-  ; 既存インストールの TSF DLL を先に登録解除してから上書きする（アップグレード）。
-  ; 実行中のアプリが DLL を使っている場合は、アプリを閉じてから実行するよう README に明記。
-  ${If} ${FileExists} "$INSTDIR\tsuzuri_tsf.dll"
-    DetailPrint "Unregistering previous Tsuzuri TSF DLL..."
-    ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /u /s "$INSTDIR\tsuzuri_tsf.dll"' $0
+  ; ---------------------------------------------------------------------------
+  ; TSF DLL の差し替え（ロック対策）
+  ;   TSF TIP の DLL は explorer.exe / powershell.exe などにロードされるため、
+  ;   ロード中は上書きも削除もできない。旧 DLL を登録解除したうえで、
+  ;   書き込み可能なファイル名（基本は tsuzuri_tsf.dll、ロックされていれば
+  ;   tsuzuri_tsf-<version>[-N].dll）に新しい DLL を置き、そのパスを登録する。
+  ;   登録した実パスは HKLM\Software\Tsuzuri\TsfDll に記録する。
+  ;   ロックされた旧 DLL は Delete /REBOOTOK で再起動時に削除する。
+  ; ---------------------------------------------------------------------------
+  ReadRegStr $R0 HKLM "Software\Tsuzuri" "TsfDll"
+  ${If} $R0 == ""
+    StrCpy $R0 "$INSTDIR\tsuzuri_tsf.dll"
+  ${EndIf}
+  ${If} ${FileExists} "$R0"
+    DetailPrint "Unregistering previous Tsuzuri TSF DLL: $R0"
+    ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /u /s "$R0"' $0
   ${EndIf}
 
   SetOutPath "$INSTDIR"
   SetOverwrite on
   File "${APP_EXE}"
-  File "${TSF_DLL}"
+
+  StrCpy $R4 0        ; 1 = 再起動時の削除予約あり
+  StrCpy $R1 "$INSTDIR\tsuzuri_tsf.dll"
+  StrCpy $R3 1
+  tsf_name_loop:
+    ${If} ${FileExists} "$R1"
+      ClearErrors
+      Delete "$R1"
+      ${If} ${Errors}
+        Delete /REBOOTOK "$R1"
+        StrCpy $R4 1
+        IntOp $R3 $R3 + 1
+        ${If} $R3 == 2
+          StrCpy $R1 "$INSTDIR\tsuzuri_tsf-${VERSION}.dll"
+        ${Else}
+          StrCpy $R1 "$INSTDIR\tsuzuri_tsf-${VERSION}-$R3.dll"
+        ${EndIf}
+        Goto tsf_name_loop
+      ${EndIf}
+    ${EndIf}
+
+  File /oname=tsuzuri_tsf.new.dll "${TSF_DLL}"
+  ClearErrors
+  Rename "$INSTDIR\tsuzuri_tsf.new.dll" "$R1"
+  ${If} ${Errors}
+    Delete "$INSTDIR\tsuzuri_tsf.new.dll"
+    IfSilent +2 0
+    MessageBox MB_ICONSTOP|MB_OK "Failed to install tsuzuri_tsf.dll (target: $R1)."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
 
   ; --- 同梱 llama.cpp サイドカー ---
   File "${LLAMA_DIR}\llama-server.exe"
@@ -200,8 +241,8 @@ Section "Tsuzuri (required)" SecMain
   File /oname=LICENSE-llama.cpp-MIT.txt "${LICENSE_LLAMA}"
   File /oname=LICENSE-LLVM-OpenMP.txt "${LICENSE_LLVM_OPENMP}"
 
-  DetailPrint "Registering Tsuzuri TSF DLL..."
-  ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s "$INSTDIR\tsuzuri_tsf.dll"' $0
+  DetailPrint "Registering Tsuzuri TSF DLL: $R1"
+  ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s "$R1"' $0
   ${If} $0 != 0
     ; サイレント実行ではダイアログを出さずに終了コードだけ返す
     IfSilent +2 0
@@ -209,6 +250,27 @@ Section "Tsuzuri (required)" SecMain
     SetErrorLevel 1
     Abort
   ${EndIf}
+  WriteRegStr HKLM "Software\Tsuzuri" "TsfDll" "$R1"
+
+  ; 今回登録した DLL 以外の tsuzuri_tsf*.dll（旧版・旧名）を片付ける。
+  ; ロックされていれば再起動時に削除する。
+  FindFirst $0 $2 "$INSTDIR\tsuzuri_tsf*.dll"
+  tsf_cleanup_loop:
+    ${If} $2 == ""
+      Goto tsf_cleanup_done
+    ${EndIf}
+    ${If} "$INSTDIR\$2" != "$R1"
+      ClearErrors
+      Delete "$INSTDIR\$2"
+      ${If} ${Errors}
+        Delete /REBOOTOK "$INSTDIR\$2"
+        StrCpy $R4 1
+      ${EndIf}
+    ${EndIf}
+    FindNext $0 $2
+    Goto tsf_cleanup_loop
+  tsf_cleanup_done:
+    FindClose $0
 
   ; 初回のみ、同梱ローカルサイドカーを指すユーザー設定を生成する（既存の設定は上書きしない）
   CreateDirectory "$APPDATA\tsuzuri"
@@ -267,17 +329,46 @@ Section "Tsuzuri (required)" SecMain
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "NoModify" 1
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "NoRepair" 1
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri" "URLInfoAbout" "https://github.com/Fogrexon/tsuzuri"
+
+  ${If} $R4 == 1
+    ; NSIS の再起動フラグは残さない（サイレント実行で勝手に再起動しないため）。
+    ; Delete /REBOOTOK の削除予約自体は Windows の PendingFileRenameOperations に残る。
+    SetRebootFlag false
+    IfSilent +2 0
+    MessageBox MB_OK|MB_ICONINFORMATION "Tsuzuri を更新しました。$\r$\n$\r$\n使用中の古い tsuzuri_tsf*.dll は再起動後に削除されます。新しい TSF DLL は登録済みで、新しく起動するアプリからは新しい DLL が使われます（既に起動中のアプリは再起動後に切り替わります）。"
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
-  ; TSF 登録を先に解除する（CLSID / TSF プロファイルを削除）
-  ${If} ${FileExists} "$INSTDIR\tsuzuri_tsf.dll"
-    ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /u /s "$INSTDIR\tsuzuri_tsf.dll"' $0
+  ; TSF 登録を先に解除する（登録済みの実パスは TsfDll、旧版は tsuzuri_tsf.dll）
+  ReadRegStr $R0 HKLM "Software\Tsuzuri" "TsfDll"
+  ${If} $R0 == ""
+    StrCpy $R0 "$INSTDIR\tsuzuri_tsf.dll"
   ${EndIf}
+  ${If} ${FileExists} "$R0"
+    ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /u /s "$R0"' $0
+  ${EndIf}
+
+  ; tsuzuri_tsf*.dll を削除する。ロックされていれば再起動時の削除を予約する。
+  StrCpy $R4 0
+  FindFirst $0 $2 "$INSTDIR\tsuzuri_tsf*.dll"
+  un_tsf_loop:
+    ${If} $2 == ""
+      Goto un_tsf_done
+    ${EndIf}
+    ClearErrors
+    Delete "$INSTDIR\$2"
+    ${If} ${Errors}
+      Delete /REBOOTOK "$INSTDIR\$2"
+      StrCpy $R4 1
+    ${EndIf}
+    FindNext $0 $2
+    Goto un_tsf_loop
+  un_tsf_done:
+    FindClose $0
 
   Delete "$SMPROGRAMS\Tsuzuri.lnk"
   Delete "$INSTDIR\tsuzuri-win.exe"
-  Delete "$INSTDIR\tsuzuri_tsf.dll"
   Delete "$INSTDIR\llama-server.exe"
   Delete "$INSTDIR\llama-server-impl.dll"
   Delete "$INSTDIR\llama-common.dll"
@@ -308,5 +399,12 @@ Section "Uninstall"
 
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri"
   DeleteRegKey HKLM "Software\Tsuzuri"
+
+  ${If} $R4 == 1
+    ; サイレント実行で勝手に再起動しないよう NSIS の再起動フラグは残さない
+    SetRebootFlag false
+    IfSilent +2 0
+    MessageBox MB_OK|MB_ICONINFORMATION "Tsuzuri をアンインストールしました。$\r$\n$\r$\n使用中の tsuzuri_tsf*.dll は再起動後に削除されます。"
+  ${EndIf}
   ; %APPDATA%\tsuzuri (tsuzuri.toml / learning.json) は意図的に残す
 SectionEnd
