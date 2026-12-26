@@ -77,6 +77,7 @@ public class TsfE2ENative
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint idThread);
 
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
@@ -129,6 +130,13 @@ public class TsfE2ENative
             return true;
         }, IntPtr.Zero);
         return string.Join(" ;; ", list.ToArray());
+    }
+
+    public static IntPtr GetKeyboardLayoutForWindow(IntPtr hWnd)
+    {
+        uint pid;
+        uint tid = GetWindowThreadProcessId(hWnd, out pid);
+        return GetKeyboardLayout(tid);
     }
 
     public static string GetEditText(IntPtr parent)
@@ -524,6 +532,29 @@ try {
     } else { $learningDetail = 'learning.json が作られていない' }
     Add-Check -Id 'TSF-09' -Case '学習辞書（既定パス %APPDATA%\tsuzuri\learning.json）に nihongo→日本語 が記録される' `
         -Pass $learningOk -Expected 'entries.nihongo に text=日本語' -Actual $learningDetail
+
+    # --- TSF-19: JIS 配列（ja-JP プロファイル）での記号入力 ---
+    $npHkl = [TsfE2ENative]::GetKeyboardLayoutForWindow($np.MainWindowHandle)
+    Diag ("notepad hkl=0x" + $npHkl.ToInt64().ToString('X'))
+    Clear-AppText -Hwnd $np.MainWindowHandle
+    Send-Tap -Vk 0xE2 -Modifiers @(0x10)   # Shift+OEM_102 → _
+    Send-Tap -Vk 0xC0                      # OEM_3 → @
+    Send-Tap -Vk 0xDB                      # OEM_4 → [
+    Send-Tap -Vk 0xDD                      # OEM_6 → ]
+    Send-Tap -Vk 0xBA                      # OEM_1 → :
+    Send-Tap -Vk 0xBB                      # OEM_PLUS → ;
+    Send-Tap -Vk 0xBD                      # OEM_MINUS → -
+    Send-Tap -Vk 0xDE                      # OEM_7 → ^
+    Send-Tap -Vk 0xDC                      # OEM_5 → \
+    Pump 400
+    Send-Tap -Vk 0x0D -Modifiers @(0x10)   # Shift+Enter → ひらがな確定
+    Pump 800
+    $edit19 = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    $clip19 = Read-ClipboardAfterSelectAll -Hwnd $np.MainWindowHandle
+    Diag ("TSF-19 edit=[" + $edit19 + "] clip=[" + $clip19 + "]")
+    Add-Check -Id 'TSF-19' -Case 'メモ帳（ja-JP/JIS 配列）: _ @ [ ] : ; - ^ \ のキー入力が _@「」:;ー^\ と確定する' `
+        -Pass (($edit19 -ceq '_@「」:;ー^\') -and ($clip19.Trim() -ceq '_@「」:;ー^\')) `
+        -Expected '_@「」:;ー^\' -Actual ("hkl=0x" + $npHkl.ToInt64().ToString('X') + " edit=[" + $edit19 + "] clip=[" + $clip19 + "]")
 }
 catch {
     Add-Case -Id 'TSF-04..09' -Case 'メモ帳テストの途中で例外' -Status 'FAIL' -Detail ($_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage)

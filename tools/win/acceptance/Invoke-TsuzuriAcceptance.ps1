@@ -86,6 +86,15 @@ public class AccNative
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr LoadKeyboardLayoutW(string pwszKLID, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr ActivateKeyboardLayout(IntPtr hkl, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetKeyboardLayout(uint idThread);
+
     public static INPUT VirtualKey(ushort vk, bool keyUp)
     {
         INPUT input = new INPUT();
@@ -803,6 +812,59 @@ $mixed2 = Wait-Condition -Condition { $script:Box.Text -ceq 'かabc日本語' } 
 Add-Check -Id 'T-08' -Case '戻して再度変換（混在状態の続きに確定）' -Pass $mixed2 -Expected 'かabc日本語' -Actual $script:Box.Text
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# T-13 JIS キーボード配列（ToUnicodeEx 追従）の記号入力
+# ---------------------------------------------------------------------------
+
+$origHkl = [AccNative]::GetKeyboardLayout(0)
+$hklUs = [AccNative]::LoadKeyboardLayoutW('00000409', 0x00000001)
+$hklJis = [AccNative]::LoadKeyboardLayoutW('00000411', 0x00000001)
+$jisLoaded = ($hklJis -ne [IntPtr]::Zero) -and ($hklUs -ne [IntPtr]::Zero)
+Write-Host ("[T-13] origHkl=0x{0:X} hklUs=0x{1:X} hklJis=0x{2:X}" -f $origHkl.ToInt64(), $hklUs.ToInt64(), $hklJis.ToInt64())
+if (-not $jisLoaded) {
+    Add-Case -Id 'T-13' -Case 'JIS 配列の記号入力' -Status 'SKIP' -Detail 'LoadKeyboardLayout(00000409/00000411) が失敗'
+}
+else {
+    # US 配列の記号ベースライン（@ と _）
+    [void][AccNative]::ActivateKeyboardLayout($hklUs, 0)
+    $usActive = ([AccNative]::GetKeyboardLayout(0) -eq $hklUs)
+    Reset-State
+    Send-VkTap -Vk 0x32 -Modifiers @(0x10)   # Shift+2 → @ (US)
+    Send-VkTap -Vk 0xBD -Modifiers @(0x10)   # Shift+OEM_MINUS → _ (US)
+    Send-VkTap -Vk 0x0D -Modifiers @(0x10)   # Shift+Enter → ひらがな確定
+    $usSym = Wait-Condition -Condition { $script:Box.Text -ceq '@_' } -TimeoutMs 2000
+    Add-Check -Id 'T-13' -Case 'US 配列: Shift+2 → @ / Shift+OEM_MINUS → _ がそのまま確定する' -Pass ($usActive -and $usSym) -Expected '@_' -Actual ("usActive=$usActive text=[" + $script:Box.Text + "]")
+
+    # JIS 配列に切り替え
+    [void][AccNative]::ActivateKeyboardLayout($hklJis, 0)
+    $jisActive = ([AccNative]::GetKeyboardLayout(0) -eq $hklJis)
+    Reset-State
+    Send-VkTap -Vk 0xE2 -Modifiers @(0x10)   # Shift+OEM_102 → _
+    Send-VkTap -Vk 0xC0                      # OEM_3 → @
+    Send-VkTap -Vk 0xDB                      # OEM_4 → [
+    Send-VkTap -Vk 0xDD                      # OEM_6 → ]
+    Send-VkTap -Vk 0xBA                      # OEM_1 → :
+    Send-VkTap -Vk 0xBB                      # OEM_PLUS → ;
+    Send-VkTap -Vk 0xBD                      # OEM_MINUS → -
+    Send-VkTap -Vk 0xDE                      # OEM_7 → ^
+    Send-VkTap -Vk 0xDC                      # OEM_5 → \
+    Send-VkTap -Vk 0x0D -Modifiers @(0x10)   # Shift+Enter → ひらがな確定
+    $jisSymOk = Wait-Condition -Condition { $script:Box.Text -ceq '_@「」:;ー^\' } -TimeoutMs 2500
+    Add-Check -Id 'T-13' -Case 'JIS 配列: _ @ [ ] : ; - ^ \ のキー入力が _@「」:;ー^\ と崩れずに確定する' -Pass ($jisActive -and $jisSymOk) -Expected '_@「」:;ー^\' -Actual ("jisActive=$jisActive text=[" + $script:Box.Text + "]")
+
+    # JIS 配列でもローマ字入力は通常どおり変換できる
+    Reset-State
+    Send-Text 'nihongo'
+    Send-VkTap -Vk 0x0D
+    $jisRomaji = Wait-Condition -Condition { $script:Box.Text -ceq '日本語' } -TimeoutMs 3000
+    Add-Check -Id 'T-13' -Case 'JIS 配列: nihongo + Enter → 日本語（ローマ字入力はそのまま）' -Pass $jisRomaji -Expected '日本語' -Actual ("text=[" + $script:Box.Text + "]")
+
+    # 元の配列に戻す
+    [void][AccNative]::ActivateKeyboardLayout($origHkl, 0)
+    $restoredHkl = ([AccNative]::GetKeyboardLayout(0) -eq $origHkl)
+    Add-Check -Id 'T-13' -Case 'テスト後に元のキーボード配列へ戻る' -Pass $restoredHkl -Expected ("HKL=0x{0:X}" -f $origHkl.ToInt64()) -Actual ("HKL=0x{0:X}" -f [AccNative]::GetKeyboardLayout(0).ToInt64())
+}
+
 # T-01 続き: 二重起動しない / 終了で素に戻る
 # ---------------------------------------------------------------------------
 
