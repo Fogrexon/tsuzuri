@@ -411,8 +411,8 @@ jobs:
           "JIS scan0 " + [KbdProbe]::Probe($jis, 0xBA, 0, $false, 4)
           "JIS scan28 " + [KbdProbe]::Probe($jis, 0xBA, 0x28, $false, 4)
           "JIS flags0 " + [KbdProbe]::Probe($jis, 0xBA, 0x28, $false, 0)
-          Get-ChildItem 'C:\Windows\System32' -Filter 'KBD106*.dll' -ErrorAction SilentlyContinue | ForEach-Object { "file=" + $_.Name + " " + $_.Length }
-          Get-ChildItem 'C:\Windows\System32' -Filter 'KBDJPN*.dll' -ErrorAction SilentlyContinue | ForEach-Object { "file=" + $_.Name + " " + $_.Length }
+          Get-ChildItem 'C:\Windows\System32' -Filter 'KBD*.dll' -ErrorAction SilentlyContinue | ForEach-Object { "file=" + $_.Name + " " + $_.Length }
+          try { Get-WindowsCapability -Online -ErrorAction Stop | Where-Object { $_.Name -match 'Japanese|Jpn' } | ForEach-Object { "cap=" + $_.Name + " state=" + $_.State } } catch { "cap err: $_" }
           foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts' -ErrorAction SilentlyContinue)) {
             try {
               $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction Stop
