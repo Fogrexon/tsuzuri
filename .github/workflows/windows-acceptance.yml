@@ -376,15 +376,48 @@ jobs:
       - name: Keyboard layout probe (temporary diagnostic)
         shell: pwsh
         run: |
-          Get-ChildItem 'C:\Windows\System32' -Filter 'KBD*.dll' -ErrorAction SilentlyContinue | ForEach-Object { "file=" + $_.Name + " " + $_.Length }
-          try { Get-WindowsCapability -Online -ErrorAction Stop | Where-Object { $_.Name -match 'Japanese|Jpn' } | ForEach-Object { "cap=" + $_.Name + " state=" + $_.State } } catch { "cap err: $_" }
-          foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts' -ErrorAction SilentlyContinue)) {
-            try {
-              $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction Stop
-              if (($p.'Layout File' -match 'KBDJPN|KBD106') -or ($k.PSChildName -match '0411')) {
-                "klid=" + $k.PSChildName + " file=" + $p.'Layout File' + " text=" + $p.'Layout Text'
-              }
-            } catch { }
+          $src = @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class KbdProbe2 {
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayoutW(string id, uint flags);
+            [DllImport("user32.dll")] public static extern bool UnloadKeyboardLayout(IntPtr hkl);
+            [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint tid);
+            [DllImport("user32.dll")] public static extern uint MapVirtualKeyExW(uint code, uint type, IntPtr hkl);
+            [DllImport("user32.dll", SetLastError=true)] public static extern int ToUnicodeEx(uint vk, uint scan, IntPtr ks, IntPtr buf, int cch, uint flags, IntPtr hkl);
+            public static string Probe(IntPtr hkl, uint vk, bool shift) {
+              IntPtr ks = Marshal.AllocHGlobal(256);
+              IntPtr buf = Marshal.AllocHGlobal(16);
+              try {
+                for (int i = 0; i < 256; i++) Marshal.WriteByte(ks, i, 0);
+                if (shift) { Marshal.WriteByte(ks, 0x10, 0x80); Marshal.WriteByte(ks, 0xA0, 0x80); }
+                uint scan = MapVirtualKeyExW(vk, 0, hkl);
+                int ret = ToUnicodeEx(vk, scan, ks, buf, 8, 4, hkl);
+                char[] chars = new char[8];
+                if (ret > 0) Marshal.Copy(buf, chars, 0, Math.Min(ret, 8));
+                string r = ret < 0 ? "dead" : (ret == 0 ? "none" : new string(chars, 0, Math.Min(ret, 8)));
+                return "vk=0x" + vk.ToString("X2") + " scan=0x" + scan.ToString("X2") + " sh=" + shift + " -> [" + r + "]";
+              } finally { Marshal.FreeHGlobal(ks); Marshal.FreeHGlobal(buf); }
+            }
+          }
+          '@
+          Add-Type -TypeDefinition $src
+          $kl = 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411'
+          $orig = (Get-ItemProperty -LiteralPath $kl).'Layout File'
+          "orig Layout File=$orig"
+          try {
+            Set-ItemProperty -LiteralPath $kl -Name 'Layout File' -Value 'KBD106.DLL'
+            $jis = [KbdProbe2]::LoadKeyboardLayoutW('00000411', 1)
+            "loaded hkl=0x{0:X}" -f $jis.ToInt64()
+            "probe after registry switch (new load):"
+            "  " + [KbdProbe2]::Probe($jis, 0xBA, $false)
+            "  " + [KbdProbe2]::Probe($jis, 0xC0, $false)
+            "  " + [KbdProbe2]::Probe($jis, 0xE2, $true)
+            $us = [KbdProbe2]::LoadKeyboardLayoutW('00000409', 1)
+            "  US " + [KbdProbe2]::Probe($us, 0xBA, $false)
+          } finally {
+            Set-ItemProperty -LiteralPath $kl -Name 'Layout File' -Value $orig
+            "restored Layout File=$((Get-ItemProperty -LiteralPath $kl).'Layout File')"
           }
           exit 0
 
