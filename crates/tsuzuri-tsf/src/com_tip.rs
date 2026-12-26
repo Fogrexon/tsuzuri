@@ -6,17 +6,20 @@
 //! - `DllCanUnloadNow`
 //! - `DllRegisterServer` / `DllUnregisterServer`
 //!
-//! Implements the minimal Phase 2 vertical slice:
+//! Implements the Phase 2 TSF TIP interfaces:
 //! - `ITfTextInputProcessor` (`Activate`, `Deactivate`)
-//! - `ITfKeyEventSink` (`OnTestKeyDown`, `OnKeyDown`, ...)
+//! - `ITfKeyEventSink` (`OnTestKeyDown`, `OnKeyDown`, ...) with `ToUnicodeEx` layout tracking
 //! - `ITfCompositionSink` (`OnCompositionTerminated`)
-//! - `ITfEditSession` (`DoEditSession` applying `SetComposition` / `CommitText` / `ClearComposition`)
+//! - `ITfDisplayAttributeProvider` / `ITfDisplayAttributeInfo` / `IEnumTfDisplayAttributeInfo`
+//!   (inline dotted underline during Composing, bold solid underline during Converting)
+//! - `ITfEditSession` (`DoEditSession` applying `SetComposition` + `GUID_PROP_ATTRIBUTE`,
+//!   `CommitText`, and `ClearComposition`)
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 
-use windows::core::{implement, Error, Interface, GUID, HRESULT, PCWSTR};
+use windows::core::{implement, Error, Interface, BSTR, GUID, HRESULT, PCWSTR, VARIANT};
 use windows::Win32::Foundation::{
     BOOL, CLASS_E_CLASSNOTAVAILABLE, E_FAIL, E_INVALIDARG, E_NOINTERFACE, HINSTANCE, HMODULE,
     LPARAM, RECT, S_FALSE, S_OK, WPARAM,
@@ -30,27 +33,42 @@ use windows::Win32::System::Registry::{
     KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, ToUnicodeEx, MAPVK_VK_TO_VSC, VK_CAPITAL,
+    VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD,
-    INSERT_TEXT_AT_SELECTION_FLAGS, ITfCategoryMgr, ITfComposition, ITfCompositionSink,
-    ITfCompositionSink_Impl, ITfContext, ITfContextComposition, ITfEditSession,
+    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_PROP_ATTRIBUTE,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIP_KEYBOARD, IEnumTfDisplayAttributeInfo,
+    IEnumTfDisplayAttributeInfo_Impl, INSERT_TEXT_AT_SELECTION_FLAGS, ITfCategoryMgr,
+    ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
+    ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl,
+    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession,
     ITfEditSession_Impl, ITfInputProcessorProfiles, ITfInsertAtSelection, ITfKeyEventSink,
     ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
-    ITfThreadMgr, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY,
+    ITfThreadMgr, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_CT_NONE, TF_DA_COLOR,
+    TF_DISPLAYATTRIBUTE, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_LS_DOT, TF_LS_SOLID,
 };
 
-use tsuzuri_core::Modifiers;
+use tsuzuri_core::{KeyEvent, Modifiers};
 
-use crate::bridge::{translate_tsf_vk, TsfEditOp, TsfTipCore};
+use crate::bridge::{
+    build_tsf_key_state, translate_tsf_vk_with_resolver, TsfEditOp, TsfTipCore,
+    TsfToUnicodeOutcome,
+};
+use crate::display_attr::{
+    display_attribute_for_phase, spec_for_kind, TsfDisplayAttributeKind, TsfDisplayAttributeSpec,
+    TsfUnderlineStyle, DISPLAY_ATTRIBUTE_SPECS,
+};
 use crate::guid::{
-    format_registry_guid, CLSID_TSUZURI_TIP, GUID_TSUZURI_PROFILE, LANGID_JAPANESE,
+    format_registry_guid, CLSID_TSUZURI_TIP, GUID_TSUZURI_DISPLAY_ATTR_CONVERTED,
+    GUID_TSUZURI_DISPLAY_ATTR_INPUT, GUID_TSUZURI_PROFILE, LANGID_JAPANESE,
 };
 use crate::popup_win::TsfCandidatePopup;
 
 static DLL_REF_COUNT: AtomicU32 = AtomicU32::new(0);
 static DLL_MODULE: AtomicIsize = AtomicIsize::new(0);
+
+const TOUNICODE_FLAG_NO_STATE_CHANGE: u32 = 0x0004;
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -58,6 +76,10 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 
 fn is_vk_down(vk: u16) -> bool {
     unsafe { (GetKeyState(vk as i32) as u16 & 0x8000) != 0 }
+}
+
+fn is_caps_lock_on() -> bool {
+    unsafe { (GetKeyState(VK_CAPITAL.0 as i32) & 0x0001) != 0 }
 }
 
 fn current_modifiers() -> Modifiers {
@@ -68,8 +90,198 @@ fn current_modifiers() -> Modifiers {
     }
 }
 
+fn resolve_tsf_tounicode(vk: u16, scan_code: u32, modifiers: Modifiers) -> TsfToUnicodeOutcome {
+    let hkl = unsafe { GetKeyboardLayout(0) };
+    let key_state = build_tsf_key_state(modifiers, is_caps_lock_on());
+    let effective_scan = if scan_code != 0 {
+        scan_code
+    } else {
+        unsafe { MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC, hkl) }
+    };
+    let mut buf = [0u16; 8];
+    let ret = unsafe {
+        ToUnicodeEx(
+            vk as u32,
+            effective_scan,
+            &key_state,
+            &mut buf,
+            TOUNICODE_FLAG_NO_STATE_CHANGE,
+            hkl,
+        )
+    };
+    TsfToUnicodeOutcome::from_raw(ret, &buf)
+}
+
+fn translate_tsf_key(wparam: WPARAM, lparam: LPARAM) -> Option<KeyEvent> {
+    let vk = wparam.0 as u16;
+    let scan_code = ((lparam.0 >> 16) & 0xFF) as u32;
+    translate_tsf_vk_with_resolver(vk, scan_code, current_modifiers(), resolve_tsf_tounicode)
+}
+
 // ---------------------------------------------------------------------------
-// ITfEditSession applying TsfEditOps to an ITfContext
+// ITfDisplayAttributeInfo + IEnumTfDisplayAttributeInfo
+// ---------------------------------------------------------------------------
+
+fn spec_to_tf_display_attribute(spec: &TsfDisplayAttributeSpec) -> TF_DISPLAYATTRIBUTE {
+    let color_none = TF_DA_COLOR {
+        r#type: TF_CT_NONE,
+        Anonymous: Default::default(),
+    };
+    let line_style = match spec.line_style {
+        TsfUnderlineStyle::Dot => TF_LS_DOT,
+        TsfUnderlineStyle::Solid => TF_LS_SOLID,
+    };
+    let b_attr = match spec.kind {
+        TsfDisplayAttributeKind::Input => TF_ATTR_INPUT,
+        TsfDisplayAttributeKind::Converted => TF_ATTR_TARGET_CONVERTED,
+    };
+    TF_DISPLAYATTRIBUTE {
+        crText: color_none,
+        crBk: color_none,
+        lsStyle: line_style,
+        fBoldLine: BOOL(i32::from(spec.bold_line)),
+        crLine: color_none,
+        bAttr: b_attr,
+    }
+}
+
+#[implement(ITfDisplayAttributeInfo)]
+struct TsuzuriDisplayAttributeInfo {
+    spec: &'static TsfDisplayAttributeSpec,
+    attr: RefCell<TF_DISPLAYATTRIBUTE>,
+}
+
+impl TsuzuriDisplayAttributeInfo {
+    fn new(spec: &'static TsfDisplayAttributeSpec) -> Self {
+        DLL_REF_COUNT.fetch_add(1, Ordering::SeqCst);
+        Self {
+            spec,
+            attr: RefCell::new(spec_to_tf_display_attribute(spec)),
+        }
+    }
+}
+
+impl Drop for TsuzuriDisplayAttributeInfo {
+    fn drop(&mut self) {
+        DLL_REF_COUNT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl ITfDisplayAttributeInfo_Impl for TsuzuriDisplayAttributeInfo_Impl {
+    fn GetGUID(&self) -> windows::core::Result<GUID> {
+        Ok(self.spec.guid.into())
+    }
+
+    fn GetDescription(&self) -> windows::core::Result<BSTR> {
+        Ok(BSTR::from(self.spec.description))
+    }
+
+    fn GetAttributeInfo(&self, pda: *mut TF_DISPLAYATTRIBUTE) -> windows::core::Result<()> {
+        if pda.is_null() {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        unsafe {
+            *pda = *self.attr.borrow();
+        }
+        Ok(())
+    }
+
+    fn SetAttributeInfo(&self, pda: *const TF_DISPLAYATTRIBUTE) -> windows::core::Result<()> {
+        if pda.is_null() {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        unsafe {
+            *self.attr.borrow_mut() = *pda;
+        }
+        Ok(())
+    }
+
+    fn Reset(&self) -> windows::core::Result<()> {
+        *self.attr.borrow_mut() = spec_to_tf_display_attribute(self.spec);
+        Ok(())
+    }
+}
+
+#[implement(IEnumTfDisplayAttributeInfo)]
+struct TsuzuriEnumDisplayAttributeInfo {
+    index: Cell<usize>,
+}
+
+impl TsuzuriEnumDisplayAttributeInfo {
+    fn new(index: usize) -> Self {
+        DLL_REF_COUNT.fetch_add(1, Ordering::SeqCst);
+        Self {
+            index: Cell::new(index.min(DISPLAY_ATTRIBUTE_SPECS.len())),
+        }
+    }
+}
+
+impl Drop for TsuzuriEnumDisplayAttributeInfo {
+    fn drop(&mut self) {
+        DLL_REF_COUNT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl IEnumTfDisplayAttributeInfo_Impl for TsuzuriEnumDisplayAttributeInfo_Impl {
+    fn Clone(&self) -> windows::core::Result<IEnumTfDisplayAttributeInfo> {
+        Ok(TsuzuriEnumDisplayAttributeInfo::new(self.index.get()).into())
+    }
+
+    fn Next(
+        &self,
+        ulcount: u32,
+        rginfo: *mut Option<ITfDisplayAttributeInfo>,
+        pcfetched: *mut u32,
+    ) -> windows::core::Result<()> {
+        if rginfo.is_null() || (ulcount > 1 && pcfetched.is_null()) {
+            return Err(Error::from(E_INVALIDARG));
+        }
+
+        let mut fetched: u32 = 0;
+        let mut idx = self.index.get();
+        while fetched < ulcount && idx < DISPLAY_ATTRIBUTE_SPECS.len() {
+            let info: ITfDisplayAttributeInfo =
+                TsuzuriDisplayAttributeInfo::new(&DISPLAY_ATTRIBUTE_SPECS[idx]).into();
+            unsafe {
+                std::ptr::write(rginfo.add(fetched as usize), Some(info));
+            }
+            fetched += 1;
+            idx += 1;
+        }
+        self.index.set(idx);
+
+        if !pcfetched.is_null() {
+            unsafe {
+                *pcfetched = fetched;
+            }
+        }
+        if fetched == ulcount {
+            Ok(())
+        } else {
+            Err(Error::from(S_FALSE))
+        }
+    }
+
+    fn Reset(&self) -> windows::core::Result<()> {
+        self.index.set(0);
+        Ok(())
+    }
+
+    fn Skip(&self, ulcount: u32) -> windows::core::Result<()> {
+        let cur = self.index.get();
+        let remaining = DISPLAY_ATTRIBUTE_SPECS.len().saturating_sub(cur);
+        let step = (ulcount as usize).min(remaining);
+        self.index.set(cur + step);
+        if step == ulcount as usize {
+            Ok(())
+        } else {
+            Err(Error::from(S_FALSE))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ITfEditSession applying TsfEditOps + GUID_PROP_ATTRIBUTE to an ITfContext
 // ---------------------------------------------------------------------------
 
 #[implement(ITfEditSession)]
@@ -78,7 +290,34 @@ struct TsuzuriEditSession {
     composition_slot: std::rc::Rc<RefCell<Option<ITfComposition>>>,
     composition_sink: ITfCompositionSink,
     ops: Vec<TsfEditOp>,
+    display_attr_atom: Option<u32>,
     caret_rect_out: std::rc::Rc<RefCell<Option<RECT>>>,
+}
+
+impl TsuzuriEditSession {
+    fn apply_display_attribute(
+        &self,
+        ec: u32,
+        range: &windows::Win32::UI::TextServices::ITfRange,
+    ) {
+        let Some(atom) = self.display_attr_atom else {
+            return;
+        };
+        if let Ok(prop) = unsafe { self.context.GetProperty(&GUID_PROP_ATTRIBUTE) } {
+            let var = VARIANT::from(atom as i32);
+            let _ = unsafe { prop.SetValue(ec, range, &var) };
+        }
+    }
+
+    fn clear_display_attribute(
+        &self,
+        ec: u32,
+        range: &windows::Win32::UI::TextServices::ITfRange,
+    ) {
+        if let Ok(prop) = unsafe { self.context.GetProperty(&GUID_PROP_ATTRIBUTE) } {
+            let _ = unsafe { prop.Clear(ec, range) };
+        }
+    }
 }
 
 impl ITfEditSession_Impl for TsuzuriEditSession_Impl {
@@ -104,6 +343,8 @@ impl ITfEditSession_Impl for TsuzuriEditSession_Impl {
                         unsafe {
                             range.SetText(ec, 0, &wide)?;
                         }
+                        self.apply_display_attribute(ec, &range);
+
                         // Capture exact screen-space caret rect from TSF view for candidate popup placement.
                         if let Ok(view) = unsafe { self.context.GetActiveView() } {
                             let mut rc = RECT::default();
@@ -122,6 +363,7 @@ impl ITfEditSession_Impl for TsuzuriEditSession_Impl {
                     let mut comp_guard = self.composition_slot.borrow_mut();
                     if let Some(comp) = comp_guard.take() {
                         let range = unsafe { comp.GetRange()? };
+                        self.clear_display_attribute(ec, &range);
                         unsafe {
                             range.SetText(ec, 0, &wide)?;
                             range.Collapse(ec, windows::Win32::UI::TextServices::TF_ANCHOR_END)?;
@@ -142,6 +384,7 @@ impl ITfEditSession_Impl for TsuzuriEditSession_Impl {
                     let mut comp_guard = self.composition_slot.borrow_mut();
                     if let Some(comp) = comp_guard.take() {
                         let range = unsafe { comp.GetRange()? };
+                        self.clear_display_attribute(ec, &range);
                         unsafe {
                             let _ = range.SetText(ec, 0, &[]);
                             let _ = comp.EndComposition(ec);
@@ -155,7 +398,8 @@ impl ITfEditSession_Impl for TsuzuriEditSession_Impl {
 }
 
 // ---------------------------------------------------------------------------
-// TsuzuriTextService: ITfTextInputProcessor + ITfKeyEventSink + ITfCompositionSink
+// TsuzuriTextService:
+//   ITfTextInputProcessor + ITfKeyEventSink + ITfCompositionSink + ITfDisplayAttributeProvider
 // ---------------------------------------------------------------------------
 
 struct ActiveTipState {
@@ -164,9 +408,26 @@ struct ActiveTipState {
     core: TsfTipCore,
     composition: std::rc::Rc<RefCell<Option<ITfComposition>>>,
     popup: Option<TsfCandidatePopup>,
+    attr_atom_input: Option<u32>,
+    attr_atom_converted: Option<u32>,
 }
 
-#[implement(ITfTextInputProcessor, ITfKeyEventSink, ITfCompositionSink)]
+impl ActiveTipState {
+    fn display_attr_atom_for_kind(&self, kind: Option<TsfDisplayAttributeKind>) -> Option<u32> {
+        match kind {
+            Some(TsfDisplayAttributeKind::Input) => self.attr_atom_input,
+            Some(TsfDisplayAttributeKind::Converted) => self.attr_atom_converted,
+            None => None,
+        }
+    }
+}
+
+#[implement(
+    ITfTextInputProcessor,
+    ITfKeyEventSink,
+    ITfCompositionSink,
+    ITfDisplayAttributeProvider
+)]
 struct TsuzuriTextService {
     state: RefCell<Option<ActiveTipState>>,
 }
@@ -186,6 +447,19 @@ impl Drop for TsuzuriTextService {
     }
 }
 
+fn register_display_attribute_atoms() -> (Option<u32>, Option<u32>) {
+    let cat_mgr: windows::core::Result<ITfCategoryMgr> =
+        unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER) };
+    let Ok(cat_mgr) = cat_mgr else {
+        return (None, None);
+    };
+    let input_guid: GUID = GUID_TSUZURI_DISPLAY_ATTR_INPUT.into();
+    let converted_guid: GUID = GUID_TSUZURI_DISPLAY_ATTR_CONVERTED.into();
+    let input_atom = unsafe { cat_mgr.RegisterGUID(&input_guid) }.ok();
+    let converted_atom = unsafe { cat_mgr.RegisterGUID(&converted_guid) }.ok();
+    (input_atom, converted_atom)
+}
+
 impl ITfTextInputProcessor_Impl for TsuzuriTextService_Impl {
     fn Activate(&self, ptim: Option<&ITfThreadMgr>, tid: u32) -> windows::core::Result<()> {
         let thread_mgr = ptim.ok_or_else(|| Error::from(E_INVALIDARG))?.clone();
@@ -196,6 +470,7 @@ impl ITfTextInputProcessor_Impl for TsuzuriTextService_Impl {
         }
 
         let popup = TsfCandidatePopup::create(DLL_MODULE.load(Ordering::SeqCst));
+        let (attr_atom_input, attr_atom_converted) = register_display_attribute_atoms();
 
         *self.state.borrow_mut() = Some(ActiveTipState {
             thread_mgr,
@@ -203,6 +478,8 @@ impl ITfTextInputProcessor_Impl for TsuzuriTextService_Impl {
             core: TsfTipCore::from_default_config(),
             composition: std::rc::Rc::new(RefCell::new(None)),
             popup,
+            attr_atom_input,
+            attr_atom_converted,
         });
         Ok(())
     }
@@ -219,6 +496,35 @@ impl ITfTextInputProcessor_Impl for TsuzuriTextService_Impl {
             }
         }
         Ok(())
+    }
+}
+
+impl ITfDisplayAttributeProvider_Impl for TsuzuriTextService_Impl {
+    fn EnumDisplayAttributeInfo(&self) -> windows::core::Result<IEnumTfDisplayAttributeInfo> {
+        Ok(TsuzuriEnumDisplayAttributeInfo::new(0).into())
+    }
+
+    fn GetDisplayAttributeInfo(
+        &self,
+        guid: *const GUID,
+    ) -> windows::core::Result<ITfDisplayAttributeInfo> {
+        if guid.is_null() {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        let target = unsafe { *guid };
+        let input_guid: GUID = GUID_TSUZURI_DISPLAY_ATTR_INPUT.into();
+        let converted_guid: GUID = GUID_TSUZURI_DISPLAY_ATTR_CONVERTED.into();
+
+        if target == input_guid {
+            Ok(TsuzuriDisplayAttributeInfo::new(spec_for_kind(TsfDisplayAttributeKind::Input)).into())
+        } else if target == converted_guid {
+            Ok(
+                TsuzuriDisplayAttributeInfo::new(spec_for_kind(TsfDisplayAttributeKind::Converted))
+                    .into(),
+            )
+        } else {
+            Err(Error::from(E_INVALIDARG))
+        }
     }
 }
 
@@ -240,13 +546,13 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
         &self,
         _pic: Option<&ITfContext>,
         wparam: WPARAM,
-        _lparam: LPARAM,
+        lparam: LPARAM,
     ) -> windows::core::Result<BOOL> {
         let guard = self.state.borrow();
         let Some(active) = guard.as_ref() else {
             return Ok(BOOL(0));
         };
-        let Some(event) = translate_tsf_vk(wparam.0 as u16, current_modifiers()) else {
+        let Some(event) = translate_tsf_key(wparam, lparam) else {
             return Ok(BOOL(0));
         };
         Ok(BOOL(i32::from(active.core.will_eat_key(event))))
@@ -265,28 +571,34 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
         &self,
         pic: Option<&ITfContext>,
         wparam: WPARAM,
-        _lparam: LPARAM,
+        lparam: LPARAM,
     ) -> windows::core::Result<BOOL> {
         let Some(context) = pic else {
             return Ok(BOOL(0));
         };
-        let Some(event) = translate_tsf_vk(wparam.0 as u16, current_modifiers()) else {
+        let Some(event) = translate_tsf_key(wparam, lparam) else {
             return Ok(BOOL(0));
         };
 
-        let (eaten, ops, view_snapshot, client_id, comp_slot) = {
+        let (eaten, ops, view_snapshot, display_attr_atom, client_id, comp_slot) = {
             let mut guard = self.state.borrow_mut();
             let Some(active) = guard.as_mut() else {
                 return Ok(BOOL(0));
             };
             match active.core.process_key(event) {
-                Ok((eaten, ops)) => (
-                    eaten,
-                    ops,
-                    active.core.session().view(),
-                    active.client_id,
-                    std::rc::Rc::clone(&active.composition),
-                ),
+                Ok((eaten, ops)) => {
+                    let view = active.core.session().view();
+                    let attr_atom = active
+                        .display_attr_atom_for_kind(display_attribute_for_phase(view.phase));
+                    (
+                        eaten,
+                        ops,
+                        view,
+                        attr_atom,
+                        active.client_id,
+                        std::rc::Rc::clone(&active.composition),
+                    )
+                }
                 Err(_) => return Ok(BOOL(0)),
             }
         };
@@ -299,6 +611,7 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
                 composition_slot: comp_slot,
                 composition_sink: comp_sink,
                 ops,
+                display_attr_atom,
                 caret_rect_out: std::rc::Rc::clone(&caret_rect_out),
             }
             .into();
@@ -539,6 +852,11 @@ pub unsafe extern "system" fn DllRegisterServer() -> HRESULT {
     if let Err(e) = cat_mgr.RegisterCategory(&clsid, &GUID_TFCAT_TIP_KEYBOARD, &clsid) {
         return e.code();
     }
+    if let Err(e) =
+        cat_mgr.RegisterCategory(&clsid, &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, &clsid)
+    {
+        return e.code();
+    }
 
     S_OK
 }
@@ -550,6 +868,7 @@ pub unsafe extern "system" fn DllUnregisterServer() -> HRESULT {
     if let Ok(cat_mgr) =
         CoCreateInstance::<_, ITfCategoryMgr>(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
     {
+        let _ = cat_mgr.UnregisterCategory(&clsid, &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, &clsid);
         let _ = cat_mgr.UnregisterCategory(&clsid, &GUID_TFCAT_TIP_KEYBOARD, &clsid);
     }
     if let Ok(profiles) = CoCreateInstance::<_, ITfInputProcessorProfiles>(

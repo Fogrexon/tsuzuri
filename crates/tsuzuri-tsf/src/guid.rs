@@ -25,6 +25,24 @@ pub const GUID_TSUZURI_PROFILE: GuidParts = GuidParts {
     data4: [0x9C, 0x4D, 0x1F, 0x2E, 0x8B, 0x5A, 0x73, 0x02],
 };
 
+/// TSF Display Attribute GUID for active Composing (preedit) text — dotted underline
+/// (`{7D3A6A23-4B8E-4E63-9C4D-1F2E8B5A7303}`).
+pub const GUID_TSUZURI_DISPLAY_ATTR_INPUT: GuidParts = GuidParts {
+    data1: 0x7D3A_6A23,
+    data2: 0x4B8E,
+    data3: 0x4E63,
+    data4: [0x9C, 0x4D, 0x1F, 0x2E, 0x8B, 0x5A, 0x73, 0x03],
+};
+
+/// TSF Display Attribute GUID for Converting (target candidate) text — bold solid underline
+/// (`{7D3A6A24-4B8E-4E63-9C4D-1F2E8B5A7304}`).
+pub const GUID_TSUZURI_DISPLAY_ATTR_CONVERTED: GuidParts = GuidParts {
+    data1: 0x7D3A_6A24,
+    data2: 0x4B8E,
+    data3: 0x4E63,
+    data4: [0x9C, 0x4D, 0x1F, 0x2E, 0x8B, 0x5A, 0x73, 0x04],
+};
+
 /// Win32 `LANGID` for Japanese (`ja-JP`, `0x0411`).
 pub const LANGID_JAPANESE: u16 = 0x0411;
 
@@ -67,6 +85,24 @@ mod tests {
             format_registry_guid(&GUID_TSUZURI_PROFILE),
             "{7D3A6A22-4B8E-4E63-9C4D-1F2E8B5A7302}"
         );
-        assert_ne!(CLSID_TSUZURI_TIP, GUID_TSUZURI_PROFILE);
+        assert_eq!(
+            format_registry_guid(&GUID_TSUZURI_DISPLAY_ATTR_INPUT),
+            "{7D3A6A23-4B8E-4E63-9C4D-1F2E8B5A7303}"
+        );
+        assert_eq!(
+            format_registry_guid(&GUID_TSUZURI_DISPLAY_ATTR_CONVERTED),
+            "{7D3A6A24-4B8E-4E63-9C4D-1F2E8B5A7304}"
+        );
+        let all = [
+            CLSID_TSUZURI_TIP,
+            GUID_TSUZURI_PROFILE,
+            GUID_TSUZURI_DISPLAY_ATTR_INPUT,
+            GUID_TSUZURI_DISPLAY_ATTR_CONVERTED,
+        ];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(all[i], all[j]);
+            }
+        }
     }
 }
