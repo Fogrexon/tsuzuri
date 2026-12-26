@@ -14,6 +14,7 @@ tsuzuri (Cargo workspace)
 │   ├── romaji_variants.rs# 明示的な異綴り表（ヘボン/訓令・n/m・長音・促音・小書き分離）
 │   ├── learning.rs       # ユーザー学習辞書（確定したローマ字→日本語を優先・無効化可）
 │   ├── sidecar.rs        # llama.cpp サイドカー自動起動・死活監視/再起動・SHA-256 検証付き自動DL
+│   ├── updater.rs        # 署名付き自動更新コア（latest.json/sig Ed25519検証・SHA-256・SemVer・ロールバック）
 │   ├── state.rs          # 入力状態機械 (Empty -> Composing -> Converting)
 │   ├── converter.rs      # ConversionEngine trait + FixedDummyEngine / LocalLlamaEngine
 │   ├── config.rs         # tsuzuri.toml / 環境変数ローダー（既定URL・モデル名なし）
@@ -22,8 +23,9 @@ tsuzuri (Cargo workspace)
 │   ├── win32_hook.rs     # WH_KEYBOARD_LL + ToUnicodeEx 配列追従 + SendInput(KEYEVENTF_UNICODE) + 試験用注入受理
 │   ├── key_layout.rs     # OS 非依存の ToUnicodeEx 境界・JIS/US 記号変換モデル
 │   ├── candidate_ui.rs   # Win32 非アクティブ常駐ポップアップ候補ウィンドウ（GDI）
-│   ├── tray_ui.rs        # Win32 タスクトレイ常駐アイコン（有効/無効・設定・サイドカー状態・終了）
-│   ├── settings_ui.rs    # Win32 設定画面（%APPDATA%\tsuzuri\tsuzuri.toml 編集・保存）
+│   ├── tray_ui.rs        # Win32 タスクトレイ常駐アイコン（有効/無効・設定・更新確認/通知・サイドカー状態・終了）
+│   ├── updater_win.rs    # Win32 自動更新ランタイム（起動時/24h確認・UAC `/S` 適用・版確認・ロールバック）
+│   ├── settings_ui.rs    # Win32 設定画面（%APPDATA%\tsuzuri\tsuzuri.toml 編集・保存・更新設定）
 │   ├── settings_model.rs # OS 非依存の設定フォーム検証・TOML 永続化・リモート警告判定
 │   ├── ui_layout.rs      # ポップアップ画面内クランプ・3候補/疑わしい/[学習]レイアウト計算
 │   ├── hook_policy.rs    # 自己送信署名 (dwExtraInfo)・注入判定・JSONL トレース
@@ -295,8 +297,13 @@ Release の単体資産としても添付します（`model_download_url` の直
   （リポジトリの `packaging/updater/ed25519-public-key.txt` / `.pem`）。
 - 秘密鍵は GitHub Actions の secret `TSUZURI_UPDATE_SIGNING_KEY` にのみ置き、リポジトリには置きません。
 - 形式・検証手順・生成スクリプトは [packaging/updater/README.md](packaging/updater/README.md) を参照。
-  アプリ側は `latest.json` と `latest.json.sig` を取得して署名を検証し、ダウンロードした
-  インストーラの `sha256` / `size` / `signature` を検証してから適用します。
+  アプリ側（`crates/tsuzuri-core/src/updater.rs`・`crates/tsuzuri-win/src/updater_win.rs`）は
+  `packaging/updater/ed25519-public-key.txt` をコンパイル時埋め込みとし、起動時（非同期）・
+  24 時間ごと・トレイメニュー「更新を確認...」・設定画面から `latest.json` と `latest.json.sig`
+  を取得→署名検証→インストーラ DL→`size` / `sha256` / `signature` 検証→既存 `tsuzuri-win.exe` /
+  `tsuzuri_tsf.dll` を `%LOCALAPPDATA%\tsuzuri\update-backup\` へ退避→一時ヘルパー経由で
+  UAC 昇格 `/S` 実行→版確認・再起動（失敗時は旧版へロールバックし明示エラー表示、`%APPDATA%\tsuzuri`
+  の設定・学習辞書は保持）を行います。
 - `tsuzuri.toml` の `[update]` 設定例:
 
 ```toml
@@ -311,6 +318,7 @@ check_interval_hours = 24
 ## 現状の制限・未実装事項
 
 - **低レベルフックの制限（SPEC §9 参照）**: `tsuzuri-win` は管理者権限アプリ（UIPI）・一部ゲーム/RDP/UAC 画面では動作せず、Chromium/Electron 等でキャレット座標が取れない場合はマウスカーソル付近へフォールバックします。
+- **自動更新の実機 E2E 未実施**: マニフェスト解析・Ed25519 署名検証・SHA-256 検証・SemVer 比較・ロールバック判定の Linux 単体テスト、公開 v0.3.0 `latest.json` / `latest.json.sig` に対する実署名検証、および Windows クロスビルドは通過済み。Windows 実機での UAC 昇格 `/S` 適用・再起動・ロールバック通し E2E は未実施。
 - **TSF 側の未検証項目**: `crates/tsuzuri-tsf` には非アクティブ候補ポップアップ UI（`popup_win.rs`）および `ITfDisplayAttributeProvider`（未確定下線属性: Composing 点線 / Converting 太実線）を実装済み。`ITfDisplayAttributeProvider` の Windows 実機下線目視確認と、VSCode での TSF 自動化テスト（ランナー未導入）は未実施。
 - **タスクトレイ常駐・設定画面の制限**: T-10 自動 E2E は PASS 済み（設定保存後の即時ホットリロードは未実装で再起動反映）。
 - **GBNF 文法ファイルの直接指定**: `chat` 形式は OpenAI 互換 `response_format` (`json_schema`)、`jinen_zenz` 形式は `/v1/completions` 特殊トークン方式を使用。`llama.cpp` 独自 `grammar` フィールドの併用オプションは未実装。
