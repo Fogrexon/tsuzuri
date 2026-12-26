@@ -114,7 +114,7 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TsfE2E.ps1 `
 - 学習辞書は共有される。`nihongo` を一度 `にほんご` で確定すると以後 `nihongo`+Enter は `にほんご` が優先される
   （TSF-12）。Edge のテストは学習の影響を受けない語（`tenki`）を使う。
 - 候補ポップアップは可視ウィンドウ（EnumWindows）またはアプリの UIA サブツリーで観測できなければ FAIL。
-- 最新の結果は `docs/TESTS.md` 4.1.4（2026-12-26、run 51913566090、commit 811483b、ポータブル VSCode 1.151.1 追加後: PASS 18 / FAIL 0 / SKIP 0）。
+- 最新の結果は `docs/TESTS.md` 4.1.4（2026-12-26、run 51923984068、commit 4be3aaf、VSCode + JIS 配列 TSF-19 追加後: PASS 19 / FAIL 0 / SKIP 0）。
 
 ### VSCode ポータブル版（TSF-11/14〜18）
 
@@ -231,3 +231,61 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-RealModelE2E.
   `/v1/models`、子プロセス、`engine="LocalLlama"`、`ashita`→`明日` が証跡）。TSF 用の単独 llama-server はログを保存する。
 - CPU ランナーの速度は参考値。秘密鍵/API キーは使わない（`GITHUB_TOKEN` は標準のもののみ、ログへ出さない）。
 - 最新の結果は `docs/TESTS.md` 4.1.6（2026-12-25、run 51830627143、commit 23bc770: PASS 16 / FAIL 0 / SKIP 0、p50 143.0 ms / p95 157.5 ms）。
+
+## T-13 JIS キーボード配列の記号入力（`Invoke-TsuzuriAcceptance.ps1` / `Invoke-TsfE2E.ps1`）
+
+US 配列の既存テストはそのまま、JIS 106/109 配列での記号入力を追加した。
+
+- ランナーの `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411` は既定で
+  **KBDJPN.DLL**（US 配列と同じ VK マップ）を指す。JIS 配列を試験するため、テストは
+  `Layout File` を **KBD106.DLL** に切り替えてから `LoadKeyboardLayout('00000411')` / ja-JP プロファイルを設定し、
+  終了時に元（KBDJPN.DLL）へ戻す。
+- T-13（低レベルフック・`Invoke-TsuzuriAcceptance.ps1`）: US の `@` `_` ベースライン → JIS で
+  `_ @ [ ] : ; - ^ \` のキーを送り Shift+Enter で **`_@「」:;ー^\`** を確認 → JIS でも `nihongo`→日本語 → 元の配列へ復帰。
+- TSF-19（メモ帳・`Invoke-TsfE2E.ps1`）: ja-JP プロファイルで同じ JIS 記号列を送り **`_@「」:;ー^\`** を確認。
+- 結果: T-13 4/4 PASS、TSF-19 PASS（run 51923984068、commit 4be3aaf）。`KBD106.DLL` が無い環境では SKIP。
+
+## T-11 インストーラ経路 E2E（`Invoke-InstallerRealModelE2E.ps1`）
+
+同梱インストーラ（`Tsuzuri-Setup-0.3.0.exe`）を `/S` で入れ、`--config` なし・`TSUZURI_*` なしで
+同梱 `llama-server.exe` + 最終 GGUF が動くことを確認する（`real-model` ジョブ内で実行）。
+
+```powershell
+powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-InstallerRealModelE2E.ps1 `
+    -SetupPath .\Tsuzuri-Setup-0.3.0.exe -OutDir .\results\real-model-installer
+```
+
+確認項目（23）: インストーラ SHA-256、`/S` exit 0、同梱物一式・GGUF/llama-server の SHA-256、
+Program Files 配下・HKLM 登録・Users 書込み不可、TSF DLL 登録、生成 `tsuzuri.toml` の全項目、
+`--config` なし起動で `LocalLlama`・`/health` 200・子 `llama-server.exe`（同梱モデル、`-t 4`）・`/v1/models`、
+`nihongo`→日本語、`ashita`→明日、`/metrics` 増加、反復 p50/p95、30 字サーバ応答 p50/p95（参考値）、
+TSF 経由の同変換と学習辞書、トレイ終了で exit 0・子終了・ポート閉鎖、アップグレードで設定/学習辞書保持、
+アンインストールで同梱物・TSF 登録・HKLM 削除と `%APPDATA%` 保持。
+
+最新結果: `docs/TESTS.md` 4.1.6（run 51923984068、commit 4be3aaf: PASS 21 / FAIL 2）。
+FAIL は T-11I-22/23（アンインストール後も `tsuzuri_tsf.dll` が残る）。原因は TSF TIP DLL が
+explorer.exe / powershell.exe / SystemPropertiesPerformance.exe にロードされていたこと。入力発布へ修正依頼済み。
+
+## T-12 自動アップデート E2E（`Invoke-UpdaterE2E.ps1` / `updater_e2e_sign.py`）
+
+`windows-acceptance.yml` の `update` ジョブ（必須ゲート、`run_*` 入力ではスキップされない）が実行する。
+旧版（0.3.0）と新版（0.3.1）のインストーラをテスト用にビルドし、テスト用 Ed25519 鍵で署名した
+`latest.json` / `latest.json.sig` をローカル HTTP サーバで配信する（`public_key_override` はテスト専用）。
+
+```powershell
+python -m pip install cryptography
+python .\tools\win\acceptance\updater_e2e_sign.py keygen --private-key .\key.pem --public-key-out .\pub.b64
+powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-UpdaterE2E.ps1 `
+    -OldSetupPath .\dist-old\Tsuzuri-Setup-0.3.0.exe -NewSetupPath .\dist-new\Tsuzuri-Setup-0.3.1.exe `
+    -BrokenSetupPath .\dist-broken\Tsuzuri-Setup-0.3.2.exe `
+    -OldVersion 0.3.0 -NewVersion 0.3.1 -BrokenVersion 0.3.2 `
+    -NewExeSha256 <sha> -NewTsfSha256 <sha> -KeyPemPath .\key.pem -OutDir .\results\updater
+```
+
+確認項目（T-12-01〜11）: 前提、署名マニフェストの配信、旧版インストール、既定（auto_check=true /
+auto_apply=false）で検出するが自動適用しない、トレイ `WM_COMMAND 1006` で手動適用（署名・SHA-256 検証、
+ヘルパー経由 `/S`、新版起動）、設定・学習辞書の保持、更新後の TSF 実モデル変換（nihongo→日本語、ashita→明日）、
+ロールバック drill（壊した版 exit 1 → 旧版へ復元・ロールバックダイアログ・設定保持）、
+auto_apply=true の自動適用、後片付け。結果は `docs/TESTS.md` 4.1.7。
+
+注意: テスト用 Ed25519 鍵は毎回生成し、本番の署名鍵（`TSUZURI_UPDATE_SIGNING_KEY`）は使いません。
