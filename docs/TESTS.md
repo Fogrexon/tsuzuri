@@ -8,7 +8,8 @@
 > **実施状況（2026-12-25 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
 > T-01〜T-08（低レベルフック）と T-09（TSF TIP）を実施した。T-01〜T-08 は受入テスト 67 項目中 PASS 66 / FAIL 0 / SKIP 1
 > （VSCode がランナーに無い）、T-07 は 91 本すべて PASS で欠け 0。
-> **T-09 はポータブル VSCode を追加した 2026-12-26 の再実行で 18 項目中 PASS 18 / FAIL 0 / SKIP 0**（VSCode 1.151.1、run 51913566090、commit 811483b）、詳細は 4.1.4。
+> **T-09 は JIS 配列（KBD106.DLL）の試験 TSF-19 を追加した 2026-12-26 の再実行で 19 項目中 PASS 19 / FAIL 0 / SKIP 0**（VSCode 1.151.1、run 51923984068、commit 4be3aaf）、詳細は 4.1.4。
+> **T-13（JIS キーボード配列の記号入力）は 4 チェックすべて PASS**（run 51923984068、commit 4be3aaf）。
 > **T-10（タスクトレイ常駐・設定画面）は 17 項目中 PASS 17 / FAIL 0 / SKIP 0**（2026-12-25、run 51826852265、commit 5e0016d）、詳細は 4.1.5。
 > **T-11（実モデル: llama.cpp b13712 + 最終 GGUF）は 16 項目中 PASS 16 / FAIL 0 / SKIP 0**（2026-12-25、run 51830627143、commit 23bc770）、詳細は 4.1.6。
 
@@ -45,7 +46,8 @@ session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput
 | T-08 | 英数切替 | 3 アプリ | 可 | 切替後 1 打鍵目から正しいモード。和英混在で欠け・混入なし |
 | T-09 | **TSF TIP 実機 E2E**（`tsuzuri_tsf.dll`） | メモ帳/VSCode/Edge | 可 | 登録・言語プロファイル設定後に TIP がアプリへロードされ、確定・Esc 取消・候補選択・候補表示・学習辞書が実機で成立する |
 | T-10 | **タスクトレイ常駐・設定画面** | デスクトップ常駐 | 可 | `--settings` の画面表示・設定の保存/再読込/キャンセル、既定値なし・リモート送信注意の表示、トレイ登録・メニュー・モード切替・設定起動・終了が実機で成立する |
-| T-11 | **実モデル E2E**（llama.cpp + 最終 GGUF） | 検証エディタ／メモ帳 | 可（opt-in） | 固定版の llama-server.exe と最終 GGUF を SHA-256 検証して取得し、サイドカー有効の tsuzuri-win で実モデル変換（nihongo→日本語、ashita→明日）・/metrics 増加・TSF 経由の実モデル変換が成立する |
+| T-11 | **実モデル E2E**（llama.cpp + 最終 GGUF） | 検証エディタ／メモ帳 | 可（opt-in） | 固定版の llama-server.exe と最終 GGUF を SHA-256 検証して取得し、サイドカー有効の tsuzuri-win で実モデル変換（nihongo→日本語、ashita→明日）・/metrics 増加・TSF 経由の実モデル変換が成立する。同梱インストーラ経由（T-11I）も別途検証 |
+| T-13 | **JIS キーボード配列の記号入力** | 検証エディタ／メモ帳（TSF） | 可 | US 配列のベースライン（`@` `_`）に加え、KBD106.DLL の JIS 配列で `_ @ [ ] : ; - ^ \` が `_@「」:;ー^\` と崩れずに確定し、JIS でもローマ字変換ができる |
 
 T-01〜T-06, T-08, T-09 は SPEC 5.1 / 3.3 の受け入れ確認。T-07 が本計画の追加項目（SPEC 5.3）。
 T-10 は後から追加されたタスクトレイ常駐・設定画面機能の実機確認（計画の追加項目）。
@@ -264,6 +266,7 @@ powershell.exe -STA -NoProfile -File .\tools\win\keydrop\Invoke-KeyDropTest.ps1 
    - **候補ポップアップの可視化**: Space の前後で、可視トップレベルウィンドウ（EnumWindows）と
      アプリの UIA サブツリーを比較し、候補 UI が新たに現れるか（＋スクリーンショットを保存）
    - 学習辞書 `%APPDATA%\tsuzuri\learning.json` に `nihongo → 日本語` が記録され、再入力で優先される
+   - **JIS 配列（TSF-19）**: メモ帳で `_ @ [ ] : ; - ^ \` のキーを送り、Shift+Enter で `_@「」:;ー^\` が確定すること。ランナーの `00000411` は既定で KBDJPN.DLL（US 配列と同じ VK マップ）を指すため、試験前に `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411` の `Layout File` を `KBD106.DLL` に切り替え、終了時に元へ戻す
    - **VSCode**（`-CodeExePath` にポータブル版 `Code.exe` を渡した場合）: Code.exe への DLL ロード、`nihongo` + Enter → 日本語、Space で候補ポップアップ、Space → Down → Enter → にほんご、学習辞書への記録と学習優先、Esc → Enter → 生ローマ字 nihongo。VSCode フェーズの前後に学習辞書をリセットし、`--user-data-dir` / `--extensions-dir` を一時フォルダにして独立性を保つ。
 6. 終了時に言語リストを元に戻し `regsvr32 /u /s` で登録解除する（`-KeepRegistered` で残す）。
 
@@ -367,10 +370,10 @@ Windows 実機の変換を確かめる。`windows-acceptance.yml` の `real-mode
 | `tools/win/keydrop/KeyDrop.Diff.psm1` | 文字列生成・差分判定・合否判定（Windows 非依存。Linux の pwsh でも動く） |
 | `tools/win/keydrop/Invoke-KeyDropTest.ps1` | `SendInput` 送出、テスト用エディタ、マトリクス実行、レポート出力（T-07） |
 | `tools/win/keydrop/README.md` | ハーネスの引数・手順・ログ突合表 |
-| `tools/win/acceptance/Invoke-TsuzuriAcceptance.ps1` | T-01〜T-06・T-08 の自動実行（エディタ／メモ帳／Edge、stderr の候補・RAW・`[? cost=]` を検証） |
+| `tools/win/acceptance/Invoke-TsuzuriAcceptance.ps1` | T-01〜T-06・T-08・T-13 の自動実行（エディタ／メモ帳／Edge、stderr の候補・RAW・`[? cost=]` を検証、JIS 配列の記号入力） |
 | `tools/win/acceptance/Invoke-T07KeyDrop.ps1` | T-07 のオーケストレータ（IME 起動・停止、`--sim` で期待値生成、direct/hiragana/off-check、スタブ起動） |
 | `tools/win/acceptance/stub_openai_server.py` | T-07 の LLM 変換待ち条件用 OpenAI 互換スタブ（遅延 ms 指定、読みをそのまま返す） |
-| `tools/win/acceptance/Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E（regsvr32、言語プロファイル、メモ帳/Edge/ポータブル VSCode 打鍵、候補 UI 観測、学習辞書、後片付け） |
+| `tools/win/acceptance/Invoke-TsfE2E.ps1` | T-09 TSF TIP E2E（regsvr32、言語プロファイル、メモ帳/Edge/ポータブル VSCode 打鍵、候補 UI 観測、学習辞書、JIS 配列 TSF-19、後片付け） |
 | `tools/win/acceptance/Invoke-TraySettingsE2E.ps1` | T-10 トレイ常駐・設定画面 E2E（`--settings` の画面・保存/再読込/キャンセル、トレイ登録・メニュー・モード切替・設定起動・終了） |
 | `tools/win/acceptance/Invoke-RealModelE2E.ps1` | T-11 実モデル E2E（サイドカー有効の tsuzuri-win で実 llama-server + 最終 GGUF を変換、/metrics・/v1/models・子プロセス・速度・トレイ終了、TSF 経由の実モデル変換も確認） |
 | `tools/win/acceptance/README.md` | 受入テストの実行手順 |
@@ -449,6 +452,19 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
    - T-04「Esc 2 回後の Enter は何も出さない」が、空になった後の Enter 素通し（改行）を誤判定 → 破棄直後の空欄と変換後非混入を判定（`e05c7f6`）。
 
 #### 4.1.4 T-09 TSF TIP E2E の結果 — 2026-12-24（初回）/ 2026-12-25（候補ポップアップ追加後）
+
+##### 2026-12-26（JIS 配列 TSF-19 追加後）— PASS 19 / FAIL 0 / SKIP 0
+
+- 実行: `windows-acceptance` workflow の `tsf` ジョブ（run_acceptance=false / run_tray=false）
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/51923984068
+- 実行 commit: `4be3aaf`
+- 結果: **19 項目中 PASS 19 / FAIL 0 / SKIP 0**（TSF-11 VSCode PASS、TSF-19 JIS 配列 PASS を追加）
+- TSF-19 実測: メモ帳の HKL 0x4110411（KBD106.DLL に切替後）で `_ @ [ ] : ; - ^ \` → **`_@「」:;ー^\`**（edit / clipboard 一致）。
+  ランナーの `00000411` は既定で KBDJPN.DLL（US 配列と同じ VK マップ）だったため、試験前に Layout File を KBD106.DLL に
+  切り替え（終了時に KBDJPN.DLL へ復元）、ToUnicodeEx が JIS マップを返すことを確認した（プローブ: `VK_OEM_1(0xBA)→:`,
+  `VK_OEM_3(0xC0)→@`, `VK_OEM_2(0xE2)+Shift→_`）。
+- 低レベルフック側の T-13 も同じ KBD106 切替で **4/4 PASS**（run 51923984068 の `windows` ジョブ）。
+
 
 ##### 2026-12-26（ポータブル VSCode 追加後）— PASS 18 / FAIL 0 / SKIP 0
 
@@ -637,7 +653,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - **T-07 バースト（間隔 0）**: 合否対象外の補助条件。今回未実施。
 - 管理者権限の対象ウィンドウ、Windows IME オン状態、画面ロック中: 未実施（2.9 の対象外）。
 - 実行環境は Windows Server 系ランナー（`windows-latest`）の 1024x768 デスクトップ。Windows 11 デスクトップそのもの・Win11 版 Notepad では未確認。
-- TSF: VSCode はポータブル 1.151.1 で TSF-11/14〜18 を実測 PASS（4.1.4）。候補ポップアップは `ad74dc4` で実装後、
+- TSF: VSCode はポータブル 1.151.1 で TSF-11/14〜18 を実測 PASS（4.1.4）。JIS 配列は TSF-19（KBD106.DLL 切替）で PASS。候補ポップアップは `ad74dc4` で実装後、
   TSF-08 PASS を実測確認済み。言語バー UI の手動操作・既定以外の言語構成・リモートモデル（`local-llm`）での
   TSF 入力・ポップアップの非アクティブ化/キャレット追従の目視は未実施。VSCode はポータブル版の一時プロファイル
   での確認であり、インストール版・拡張機能ありの環境・Win11 実デスクトップは未確認。
