@@ -259,6 +259,17 @@ try {
                 throw "unexpected leftover after locked uninstall: $($r.FullName)"
             }
         }
+        $pfro = @()
+        try {
+            $pfro = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name 'PendingFileRenameOperations' -ErrorAction Stop).PendingFileRenameOperations)
+        } catch { }
+        Write-Host ("PendingFileRenameOperations: " + ($pfro -join ' | '))
+        foreach ($r in $remaining) {
+            $full = $r.FullName.ToLower()
+            if (-not (@($pfro | ForEach-Object { ([string]$_).ToLower() }) -match [regex]::Escape($full))) {
+                Write-Host "WARNING: leftover not found in PendingFileRenameOperations: $full"
+            }
+        }
         Write-Host ("locked-DLL uninstall OK: remaining pending-reboot file(s): " + (($remaining | ForEach-Object { $_.Name }) -join ', '))
     } finally {
         [void][TsuzuriLockTest.Native]::FreeLibrary($h)
