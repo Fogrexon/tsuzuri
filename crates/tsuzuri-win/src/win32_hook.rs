@@ -31,22 +31,24 @@ use tsuzuri_core::{
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, VK_BACK, VK_CONTROL, VK_CONVERT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU,
-    VK_NONCONVERT, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_6, VK_OEM_7, VK_OEM_AUTO, VK_OEM_COMMA,
-    VK_OEM_ENLW, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
-    VK_UP,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, SendInput, ToUnicodeEx,
+    HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    MAPVK_VK_TO_VSC, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN,
-    WM_SYSKEYDOWN,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
+    LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
 use crate::candidate_ui::Win32CandidateWindow;
 use crate::hook_policy::{
     evaluate_hook_event, is_self_sendinput_signature, HookOptions, HookTraceRecorder,
     SendInputStats, TSUZURI_SENDINPUT_SIGNATURE,
+};
+use crate::key_layout::{
+    build_key_state_for_tounicode, translate_vk_with_resolver, ToUnicodeOutcome,
+    TOUNICODE_FLAG_NO_STATE_CHANGE,
 };
 use crate::settings_model::resolve_settings_save_path;
 use crate::tray_ui::Win32TrayIcon;
@@ -262,63 +264,51 @@ fn current_modifiers() -> Modifiers {
     }
 }
 
-/// Translates a Win32 virtual key code + modifier state into a platform-independent [`KeyEvent`].
-fn translate_vk(vk: u16, modifiers: Modifiers) -> Option<KeyEvent> {
-    // Ctrl+Space or Hankaku/Zenkaku toggles IME mode.
-    if vk == VK_OEM_AUTO || vk == VK_OEM_ENLW {
-        return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
-    }
-    if vk == VK_SPACE && modifiers.ctrl {
-        return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
-    }
-    if vk == VK_OEM_3 && modifiers.alt {
-        return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
-    }
+fn is_caps_lock_on() -> bool {
+    unsafe { (GetKeyState(VK_CAPITAL as i32) & 0x0001) != 0 }
+}
 
-    let code = match vk {
-        VK_RETURN => KeyCode::Enter,
-        VK_SPACE => KeyCode::Space,
-        VK_BACK => KeyCode::Backspace,
-        VK_ESCAPE => KeyCode::Escape,
-        VK_TAB => KeyCode::Tab,
-        VK_UP => KeyCode::Up,
-        VK_DOWN => KeyCode::Down,
-        VK_LEFT => KeyCode::Left,
-        VK_RIGHT => KeyCode::Right,
-        VK_CONVERT => KeyCode::Convert,
-        VK_NONCONVERT => KeyCode::NonConvert,
-        // ASCII A-Z (0x41..=0x5A)
-        0x41..=0x5A => {
-            let base = (vk as u8) as char;
-            let ch = if modifiers.shift {
-                base
-            } else {
-                base.to_ascii_lowercase()
-            };
-            KeyCode::Char(ch)
-        }
-        // ASCII 0-9 (0x30..=0x39)
-        0x30..=0x39 => {
-            if modifiers.shift {
-                match vk {
-                    0x31 => KeyCode::Char('!'),
-                    _ => return None,
-                }
-            } else {
-                KeyCode::Char((vk as u8) as char)
-            }
-        }
-        VK_OEM_MINUS => KeyCode::Char('-'),
-        VK_OEM_COMMA => KeyCode::Char(','),
-        VK_OEM_PERIOD => KeyCode::Char('.'),
-        VK_OEM_2 => KeyCode::Char(if modifiers.shift { '?' } else { '/' }),
-        VK_OEM_4 => KeyCode::Char('['),
-        VK_OEM_6 => KeyCode::Char(']'),
-        VK_OEM_7 => KeyCode::Char('\''),
-        _ => return None,
+fn foreground_keyboard_layout() -> HKL {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let tid = if !hwnd.is_null() {
+            GetWindowThreadProcessId(hwnd, null_mut())
+        } else {
+            0
+        };
+        GetKeyboardLayout(tid)
+    }
+}
+
+/// Resolves a Win32 virtual key + scan code via `ToUnicodeEx` using the active
+/// foreground window's keyboard layout (`HKL`) and live modifier / CapsLock state.
+fn resolve_with_tounicode_ex(vk: u16, scan_code: u32, modifiers: Modifiers) -> ToUnicodeOutcome {
+    let hkl = foreground_keyboard_layout();
+    let key_state = build_key_state_for_tounicode(modifiers, is_caps_lock_on());
+    let effective_scan = if scan_code != 0 {
+        scan_code
+    } else {
+        unsafe { MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC, hkl) }
     };
+    let mut buf = [0u16; 8];
+    let ret = unsafe {
+        ToUnicodeEx(
+            vk as u32,
+            effective_scan,
+            key_state.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+            TOUNICODE_FLAG_NO_STATE_CHANGE,
+            hkl,
+        )
+    };
+    ToUnicodeOutcome::from_raw(ret, &buf)
+}
 
-    Some(KeyEvent::with_modifiers(code, modifiers))
+/// Translates a Win32 virtual key + scan code + modifier state into a platform-independent
+/// [`KeyEvent`] following the foreground thread's active keyboard layout via `ToUnicodeEx`.
+fn translate_vk(vk: u16, scan_code: u32, modifiers: Modifiers) -> Option<KeyEvent> {
+    translate_vk_with_resolver(vk, scan_code, modifiers, resolve_with_tounicode_ex)
 }
 
 unsafe extern "system" fn low_level_keyboard_proc(
@@ -360,7 +350,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 }
 
                 let modifiers = current_modifiers();
-                let Some(event) = translate_vk(kb.vkCode as u16, modifiers) else {
+                let Some(event) = translate_vk(kb.vkCode as u16, kb.scanCode, modifiers) else {
                     return false;
                 };
 

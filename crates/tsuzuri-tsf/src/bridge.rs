@@ -47,10 +47,68 @@ impl TextOutputSink for TsfEditCollector {
     }
 }
 
+/// Platform-independent representation of a Win32 `ToUnicodeEx` result for TSF key translation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TsfToUnicodeOutcome {
+    None,
+    DeadKey,
+    Chars(String),
+}
+
+impl TsfToUnicodeOutcome {
+    pub fn from_raw(ret: i32, buf: &[u16]) -> Self {
+        if ret < 0 {
+            Self::DeadKey
+        } else if ret == 0 {
+            Self::None
+        } else {
+            let len = (ret as usize).min(buf.len());
+            Self::Chars(String::from_utf16_lossy(&buf[..len]))
+        }
+    }
+}
+
+/// Builds a 256-byte `lpKeyState` buffer for `ToUnicodeEx` from explicit modifier & CapsLock flags.
+pub fn build_tsf_key_state(modifiers: Modifiers, caps_lock_on: bool) -> [u8; 256] {
+    const VK_SHIFT: usize = 0x10;
+    const VK_CONTROL: usize = 0x11;
+    const VK_MENU: usize = 0x12;
+    const VK_CAPITAL: usize = 0x14;
+    const VK_LSHIFT: usize = 0xA0;
+    const VK_LCONTROL: usize = 0xA2;
+    const VK_LMENU: usize = 0xA4;
+
+    let mut state = [0u8; 256];
+    if modifiers.shift {
+        state[VK_SHIFT] = 0x80;
+        state[VK_LSHIFT] = 0x80;
+    }
+    if modifiers.ctrl {
+        state[VK_CONTROL] = 0x80;
+        state[VK_LCONTROL] = 0x80;
+    }
+    if modifiers.alt {
+        state[VK_MENU] = 0x80;
+        state[VK_LMENU] = 0x80;
+    }
+    if caps_lock_on {
+        state[VK_CAPITAL] = 0x01;
+    }
+    state
+}
+
 /// Translates Win32 virtual key codes received by `ITfKeyEventSink::OnTestKeyDown` /
-/// `OnKeyDown` into platform-independent [`KeyEvent`]s.
-pub fn translate_tsf_vk(vk: u16, modifiers: Modifiers) -> Option<KeyEvent> {
-    // Win32 VK constants (defined as literals so this function compiles & tests on Linux).
+/// `OnKeyDown` into platform-independent [`KeyEvent`]s using an injectable `ToUnicodeEx`
+/// character resolver so US and JIS layouts are followed accurately.
+pub fn translate_tsf_vk_with_resolver<F>(
+    vk: u16,
+    scan_code: u32,
+    modifiers: Modifiers,
+    resolve_unicode: F,
+) -> Option<KeyEvent>
+where
+    F: FnOnce(u16, u32, Modifiers) -> TsfToUnicodeOutcome,
+{
     const VK_BACK: u16 = 0x08;
     const VK_TAB: u16 = 0x09;
     const VK_RETURN: u16 = 0x0D;
@@ -62,69 +120,103 @@ pub fn translate_tsf_vk(vk: u16, modifiers: Modifiers) -> Option<KeyEvent> {
     const VK_UP: u16 = 0x26;
     const VK_RIGHT: u16 = 0x27;
     const VK_DOWN: u16 = 0x28;
-    const VK_OEM_MINUS: u16 = 0xBD;
-    const VK_OEM_COMMA: u16 = 0xBC;
-    const VK_OEM_PERIOD: u16 = 0xBE;
-    const VK_OEM_2: u16 = 0xBF;
     const VK_OEM_3: u16 = 0xC0;
-    const VK_OEM_4: u16 = 0xDB;
-    const VK_OEM_6: u16 = 0xDD;
-    const VK_OEM_7: u16 = 0xDE;
     const VK_OEM_AUTO: u16 = 0xF3;
     const VK_OEM_ENLW: u16 = 0xF4;
 
     if vk == VK_OEM_AUTO || vk == VK_OEM_ENLW {
         return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
     }
-    if vk == VK_SPACE && modifiers.ctrl {
+    if vk == VK_SPACE && modifiers.ctrl && !modifiers.alt {
         return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
     }
-    if vk == VK_OEM_3 && modifiers.alt {
+    if vk == VK_OEM_3 && modifiers.alt && !modifiers.ctrl {
         return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
     }
 
-    let code = match vk {
-        VK_RETURN => KeyCode::Enter,
-        VK_SPACE => KeyCode::Space,
-        VK_BACK => KeyCode::Backspace,
-        VK_ESCAPE => KeyCode::Escape,
-        VK_TAB => KeyCode::Tab,
-        VK_UP => KeyCode::Up,
-        VK_DOWN => KeyCode::Down,
-        VK_LEFT => KeyCode::Left,
-        VK_RIGHT => KeyCode::Right,
-        VK_CONVERT => KeyCode::Convert,
-        VK_NONCONVERT => KeyCode::NonConvert,
-        0x41..=0x5A => {
-            let base = (vk as u8) as char;
-            let ch = if modifiers.shift {
-                base
+    let special = match vk {
+        VK_RETURN => Some(KeyCode::Enter),
+        VK_SPACE => Some(KeyCode::Space),
+        VK_BACK => Some(KeyCode::Backspace),
+        VK_ESCAPE => Some(KeyCode::Escape),
+        VK_TAB => Some(KeyCode::Tab),
+        VK_UP => Some(KeyCode::Up),
+        VK_DOWN => Some(KeyCode::Down),
+        VK_LEFT => Some(KeyCode::Left),
+        VK_RIGHT => Some(KeyCode::Right),
+        VK_CONVERT => Some(KeyCode::Convert),
+        VK_NONCONVERT => Some(KeyCode::NonConvert),
+        _ => None,
+    };
+    if let Some(code) = special {
+        return Some(KeyEvent::with_modifiers(code, modifiers));
+    }
+
+    if modifiers.ctrl || modifiers.alt {
+        return None;
+    }
+
+    match resolve_unicode(vk, scan_code, modifiers) {
+        TsfToUnicodeOutcome::Chars(s) => {
+            let first = s.chars().next()?;
+            let ch = if first == '\u{00A5}' { '\\' } else { first };
+            if ch.is_ascii_graphic() {
+                Some(KeyEvent::with_modifiers(KeyCode::Char(ch), modifiers))
             } else {
-                base.to_ascii_lowercase()
-            };
-            KeyCode::Char(ch)
-        }
-        0x30..=0x39 => {
-            if modifiers.shift {
-                match vk {
-                    0x31 => KeyCode::Char('!'),
-                    _ => return None,
-                }
-            } else {
-                KeyCode::Char((vk as u8) as char)
+                None
             }
         }
-        VK_OEM_MINUS => KeyCode::Char('-'),
-        VK_OEM_COMMA => KeyCode::Char(','),
-        VK_OEM_PERIOD => KeyCode::Char('.'),
-        VK_OEM_2 => KeyCode::Char(if modifiers.shift { '?' } else { '/' }),
-        VK_OEM_4 => KeyCode::Char('['),
-        VK_OEM_6 => KeyCode::Char(']'),
-        VK_OEM_7 => KeyCode::Char('\''),
-        _ => return None,
-    };
+        TsfToUnicodeOutcome::None | TsfToUnicodeOutcome::DeadKey => None,
+    }
+}
 
-    Some(KeyEvent::with_modifiers(code, modifiers))
+/// Fallback static VK translator kept for layout-agnostic unit tests.
+pub fn translate_tsf_vk(vk: u16, modifiers: Modifiers) -> Option<KeyEvent> {
+    translate_tsf_vk_with_resolver(vk, 0, modifiers, |vk, _, m| {
+        const VK_OEM_MINUS: u16 = 0xBD;
+        const VK_OEM_COMMA: u16 = 0xBC;
+        const VK_OEM_PERIOD: u16 = 0xBE;
+        const VK_OEM_2: u16 = 0xBF;
+        const VK_OEM_4: u16 = 0xDB;
+        const VK_OEM_6: u16 = 0xDD;
+        const VK_OEM_7: u16 = 0xDE;
+
+        let ch = match vk {
+            0x41..=0x5A => {
+                let base = (vk as u8) as char;
+                if m.shift {
+                    base
+                } else {
+                    base.to_ascii_lowercase()
+                }
+            }
+            0x30..=0x39 => {
+                if m.shift {
+                    match vk {
+                        0x31 => '!',
+                        _ => return TsfToUnicodeOutcome::None,
+                    }
+                } else {
+                    (vk as u8) as char
+                }
+            }
+            VK_OEM_MINUS => '-',
+            VK_OEM_COMMA => ',',
+            VK_OEM_PERIOD => '.',
+            VK_OEM_2 => {
+                if m.shift {
+                    '?'
+                } else {
+                    '/'
+                }
+            }
+            VK_OEM_4 => '[',
+            VK_OEM_6 => ']',
+            VK_OEM_7 => '\'',
+            _ => return TsfToUnicodeOutcome::None,
+        };
+        TsfToUnicodeOutcome::Chars(ch.to_string())
+    })
 }
 
 /// Core TIP state shared by the COM `TsuzuriTextService` object.
@@ -250,5 +342,22 @@ mod tests {
 
         tip.on_composition_terminated();
         assert_eq!(tip.session().phase(), ImePhase::Empty);
+    }
+
+    #[test]
+    fn tsf_layout_resolver_handles_jis_symbols_without_hardcoding() {
+        let ev_at =
+            translate_tsf_vk_with_resolver(0xC0, 0x1A, Modifiers::none(), |_, _, _| {
+                TsfToUnicodeOutcome::Chars("@".to_string())
+            })
+            .unwrap();
+        assert_eq!(ev_at.code, KeyCode::Char('@'));
+
+        let ev_underscore =
+            translate_tsf_vk_with_resolver(0xE2, 0x73, Modifiers::shift(), |_, _, _| {
+                TsfToUnicodeOutcome::Chars("_".to_string())
+            })
+            .unwrap();
+        assert_eq!(ev_underscore.code, KeyCode::Char('_'));
     }
 }

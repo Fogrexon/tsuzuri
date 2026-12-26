@@ -4,6 +4,7 @@
 //! entire workspace builds cleanly on Linux (`cargo check --workspace`).
 
 pub mod hook_policy;
+pub mod key_layout;
 pub mod settings_model;
 pub mod simulator;
 pub mod single_instance;

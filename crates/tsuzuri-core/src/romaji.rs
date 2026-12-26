@@ -806,6 +806,19 @@ fn collect_edges(
         out.extend_from_slice(&edit_edges);
     }
 
+    // 2c. Non-Japanese ASCII printable punctuation (`_`, `@`, `:`, `;`, `^`, `\`, `=`, `+`,
+    // `*`, `(`, `)`, `{`, `}`, `'`, etc.) that is not mapped by CANONICAL_ROMAJI passes
+    // through verbatim at cost 0.0 so JIS/US symbol input is never corrupted into `・`.
+    if !has_exact_match && b0.is_ascii_punctuation() {
+        has_exact_match = true;
+        out.push(Edge {
+            next_pos: (i + 1) as u16,
+            cost_delta: COST_EXACT_TENTHS,
+            tie_break: 0,
+            emit: EmitKind::RawChar(ch),
+        });
+    }
+
     // 3. Unknown sequence fallback (cost 5.0) — guarantees a solution for every possible char.
     if !has_exact_match {
         out.push(Edge {
@@ -1088,10 +1101,33 @@ mod tests {
             assert_eq!(res.is_suspicious(), res.best_cost() > 0.0);
         }
 
-        // Unknown symbol incurs 5.0 cost
-        let sym = decode_romaji_lattice("@");
+        // Unknown non-Japanese symbol incurs 5.0 cost
+        let sym = decode_romaji_lattice("§");
         assert!((sym.best_cost() - 5.0).abs() < 1e-5);
         assert!(sym.is_suspicious());
+    }
+
+    #[test]
+    fn jis_and_ascii_symbols_are_preserved_without_corruption() {
+        // Canonical Japanese punctuation maps to Japanese symbols at cost 0.0
+        assert_eq!(convert_romaji_to_hiragana("["), "「");
+        assert_eq!(convert_romaji_to_hiragana("]"), "」");
+        assert_eq!(convert_romaji_to_hiragana("-"), "ー");
+        assert_eq!(convert_romaji_to_hiragana("~"), "〜");
+        assert_eq!(convert_romaji_to_hiragana("n'"), "ん");
+
+        // Other JIS/US ASCII symbols pass through verbatim at cost 0.0 (never turned into `・`)
+        for sym in ["_", "@", ":", ";", "^", "\\", "=", "+", "*", "(", ")", "{", "}", "|", "'"] {
+            let res = decode_romaji_lattice(sym);
+            assert_eq!(res.best().hiragana, sym, "symbol={sym:?}");
+            assert_eq!(res.best_cost(), 0.0, "symbol={sym:?}");
+            assert!(!res.is_suspicious(), "symbol={sym:?}");
+        }
+
+        // Mixed romaji + JIS symbols stay intact
+        let mixed = decode_romaji_lattice("nihongo_tesuto@2026:oku;");
+        assert_eq!(mixed.best().hiragana, "にほんご_てすと@2026:おく;");
+        assert_eq!(mixed.best_cost(), 0.0);
     }
 
     #[test]
