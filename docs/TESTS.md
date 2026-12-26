@@ -10,6 +10,7 @@
 > （VSCode がランナーに無い）、T-07 は 91 本すべて PASS で欠け 0。
 > **T-09 は JIS 配列（TSF-19）と未確定下線（TSF-20）を追加した 2026-12-26 の再実行で 20 項目中 PASS 20 / FAIL 0 / SKIP 0**（VSCode 1.151.1、run 51927291770、commit 2c2410d）、詳細は 4.1.4。
 > **T-13（JIS キーボード配列の記号入力）は 4 チェックすべて PASS**（run 51923984068、commit 4be3aaf）。
+> **T-11I（同梱インストーラ経路）は 23 項目中 PASS 23 / FAIL 0 / SKIP 0**（2026-12-26、run 51932110370、commit 979964a、DLL ロック対策後のインストーラを main からビルドして検証）。
 > **T-12（自動アップデート）は 11 項目中 PASS 8 / FAIL 3**（2026-12-26、run 51925673340、commit cf5e8d2）。失敗は同梱 TSF DLL が explorer/powershell にロードされているとアップグレードで上書きされず、ロールバックも失敗するため（4.1.7）。
 > **T-10（タスクトレイ常駐・設定画面）は 17 項目中 PASS 17 / FAIL 0 / SKIP 0**（2026-12-25、run 51826852265、commit 5e0016d）、詳細は 4.1.5。
 > **T-11（実モデル: llama.cpp b13712 + 最終 GGUF）は 16 項目中 PASS 16 / FAIL 0 / SKIP 0**（2026-12-25、run 51830627143、commit 23bc770）、詳細は 4.1.6。
@@ -791,7 +792,10 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - 補足: 同じテストは run 51918727041 で 21/23（T-11I-16 のモジュールパス確認が読み込み前に走って FAIL、
   変換自体は成功）、run 51921016475 で 22/23（アンインストールが一時的に成功し、TSF モジュール確認を修正済み）。
   不安定だったのは TSF モジュールパス確認のタイミングと DLL ロック。前者はテスト側で変換後に再確認するよう修正した。
-- 再実行（2026-12-26、入力発布の DLL ロック対策 `54772b3` 後、run 51929011804、commit `16cb7ad`）: **21/23 PASS**。
+- **最終再実行（2026-12-26、DLL ロック対策 `54772b3` + VC ランタイム削除修正 `b0359b4` 後の main からビルドしたインストーラ）: 23/23 PASS**（run 51932110370、commit `979964a`）。
+  アップグレード T-11I-21 PASS、アンインストール T-11I-22/23 PASS（残存は `tsuzuri_tsf.dll` と `vcruntime140.dll` が `Delete /REBOOTOK` で再起動時削除予約、`PendingFileRenameOperations` は `*1\??\...` 形式で記録）。
+  30 字サーバ応答 p95 = **155.9 ms**（p50 111.8 ms、10 回）。手動 T-11（`Invoke-RealModelE2E.ps1`）も 16/16 PASS。
+- 途中の再実行（2026-12-26、入力発布の DLL ロック対策 `54772b3` 後、run 51929011804、commit `16cb7ad`）: **21/23 PASS**。
   アップグレード T-11I-21 は新方式（`HKLM\Software\Tsuzuri\TsfDll` の登録実パス、ロック時は `tsuzuri_tsf-<version>.dll`）で PASS。
   T-11I-22/23 はアンインストール後に残ったのが `[tsuzuri_tsf.dll ; vcruntime140.dll]` のため FAIL。
   TSF DLL が explorer.exe にロードされると依存の `vcruntime140.dll` もインストール先からロードされ、
@@ -844,7 +848,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   `nihongo` と `ashita` の 2 語のみ。TSF の実モデルはテストが llama-server を単独起動し `TSUZURI_ENDPOINT` で
   接続する方式で、TSF 側のサイドカー自動管理との組み合わせは未検証（TSF bridge はサイドカーを起動しない）。
   また T-11 は opt-in（既定 OFF）のため、通常の workflow_dispatch では実行されない。
-- T-11I: アンインストールで `tsuzuri_tsf.dll` が explorer/powershell にロードされていると残る（入力発布へ修正依頼中、4.1.6 参照）。
+- T-11I: 最終再実行で 23/23 PASS（DLL ロック対策 + VC ランタイムの `Delete /REBOOTOK`）。ロックされた DLL は再起動時削除予約のためディスクに残る（許容）。
   同梱インストーラの v0.3.0 のみを検証（他バージョンのアップグレード経路は未実施）。30 字 p95 は参考値で目標 300ms 未達。
   テストは `real-model` ジョブ（opt-in）内で実行される。
 - T-14〜T-17: 入力実装の IME 競合・二重入力・Backspace 修正の push 待ち（未実行）。実行は `run_ime_interaction=true` で行う。

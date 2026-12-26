@@ -381,7 +381,7 @@ function Get-PendingRebootFiles {
     try {
         $v = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name 'PendingFileRenameOperations' -ErrorAction Stop).PendingFileRenameOperations
         foreach ($e in @($v)) {
-            if ([string]$e -match '^\\\?\?\\(.+)$') { $list += $Matches[1].ToLower() }
+            if ([string]$e -match '^\*?\d*\\\?\?\\(.+)$') { $list += $Matches[1].ToLower() }
         }
     } catch { }
     return $list
