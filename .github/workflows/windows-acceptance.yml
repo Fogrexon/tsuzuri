@@ -2,7 +2,7 @@
 # windows-latest の対話デスクトップ（session 2, 1024x768）で実行する。
 # 手動起動専用（workflow_dispatch）。
 #   windows       : T-01〜T-08（受入・T-07）。run_acceptance=true で実行（既定）
-#   tsf           : T-09 TSF TIP E2E。常に実行
+#   tsf           : T-09 TSF TIP E2E（メモ帳/Edge/ポータブル VSCode）。常に実行
 #   tray-settings : T-10 トレイ常駐・設定画面。run_tray=true で実行（既定）
 #   real-model    : T-11 実モデル（llama.cpp b13712 + 最終 GGUF）。run_real_model=true の opt-in（既定 false）
 # 結果は artifacts の results/ に残る。どれかが FAIL なら最終ステップで exit 1。
@@ -308,11 +308,35 @@ jobs:
         shell: pwsh
         run: cargo build -p tsuzuri-tsf --release --locked
 
-      - name: TSF E2E（登録→言語プロファイル→メモ帳/Edge で打鍵→学習辞書）
+      - name: Download portable VSCode (pinned)
+        shell: pwsh
+        env:
+          VSCODE_VERSION: '1.151.1'
+          VSCODE_ZIP_SHA256: '4e6ab3d7468ea9c0aeb743c81a38af44031605be9e410f62d6f830ed5e46d75a'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = Join-Path $env:RUNNER_TEMP 'tsuzuri-vscode'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $zip = Join-Path $dir 'VSCode-win32-x64.zip'
+          $url = "https://update.code.visualstudio.com/$env:VSCODE_VERSION/win32-x64-archive/stable"
+          "downloading $url"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
+          "vscode_version=$env:VSCODE_VERSION zip_sha256=$sha bytes=$((Get-Item -LiteralPath $zip).Length)"
+          if ($sha -ne $env:VSCODE_ZIP_SHA256) { throw "VSCode zip SHA-256 mismatch: $sha" }
+          $dest = Join-Path $dir 'code'
+          if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $exe = Join-Path $dest 'Code.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw 'Code.exe not found in zip' }
+          "VSCODE_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: TSF E2E（登録→言語プロファイル→メモ帳/Edge/VSCode で打鍵→学習辞書）
         shell: pwsh
         run: |
           powershell.exe -STA -NoProfile -File tools\win\acceptance\Invoke-TsfE2E.ps1 `
-            -DllPath target\release\tsuzuri_tsf.dll -OutDir results\tsf
+            -DllPath target\release\tsuzuri_tsf.dll -CodeExePath $env:VSCODE_EXE -OutDir results\tsf
           $code = $LASTEXITCODE
           "tsf_exit=$code"
           if (Test-Path results\tsf\report.md) { Get-Content results\tsf\report.md -Encoding UTF8 }

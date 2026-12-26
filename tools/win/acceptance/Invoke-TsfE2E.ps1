@@ -21,7 +21,9 @@ param(
     [Parameter(Mandatory = $true)][string]$DllPath,
     [string]$OutDir = '',
     [switch]$SkipEdge,
-    [switch]$KeepRegistered
+    [switch]$KeepRegistered,
+    [string]$CodeExePath = '',
+    [switch]$SkipVscode
 )
 
 Set-StrictMode -Version Latest
@@ -592,10 +594,173 @@ else {
     }
 }
 
-# VSCode
-$codeCmd = Get-Command code -ErrorAction SilentlyContinue
-Add-Case -Id 'TSF-11' -Case 'VSCode: nihongo + Enter → 日本語' -Status 'SKIP' `
-    -Detail $(if ($codeCmd) { 'code はあるが TSF 自動化は未実装' } else { 'runner に VSCode (code) が無い' })
+# VSCode（ポータブル版 Code.exe を -CodeExePath で渡した場合）
+$codeExe = ''
+if (-not $SkipVscode -and -not [string]::IsNullOrEmpty($CodeExePath) -and (Test-Path -LiteralPath $CodeExePath)) {
+    $codeExe = (Resolve-Path -LiteralPath $CodeExePath).Path
+}
+if (-not $codeExe) {
+    $why = if ($SkipVscode) { '-SkipVscode' }
+           elseif ([string]::IsNullOrEmpty($CodeExePath)) { 'runner に VSCode (code) が無い（-CodeExePath 未指定）' }
+           else { "Code.exe が見つからない: $CodeExePath" }
+    Add-Case -Id 'TSF-11' -Case 'VSCode: nihongo + Enter → 日本語' -Status 'SKIP' -Detail $why
+    foreach ($id in @('TSF-14', 'TSF-15', 'TSF-16', 'TSF-17', 'TSF-18')) {
+        Add-Case -Id $id -Case 'VSCode: 候補ポップアップ / 候補選択 / 学習 / Esc' -Status 'SKIP' -Detail $why
+    }
+}
+else {
+    $profileDir = Join-Path $env:TEMP 'tsuzuri-tsf-vscode-profile'
+    $extDir = Join-Path $env:TEMP 'tsuzuri-tsf-vscode-ext'
+    $codeProc = $null
+    try {
+        Get-Process -Name 'Code' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $profileDir) { Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction SilentlyContinue }
+        Pump 300
+        $vscodeTestFile = Join-Path $script:OutDir 'tsf-vscode-editor.txt'
+        [System.IO.File]::WriteAllText($vscodeTestFile, '', (New-Object System.Text.UTF8Encoding($false)))
+        # 学習辞書をリセットして VSCode フェーズを独立・決定的にする
+        if (Test-Path -LiteralPath $learningDefault) { Remove-Item -LiteralPath $learningDefault -Force -ErrorAction SilentlyContinue }
+        $codeArgs = "--user-data-dir `"$profileDir`" --extensions-dir `"$extDir`" --new-window --disable-workspace-trust --skip-welcome --skip-release-notes --disable-gpu --locale=en `"$vscodeTestFile`""
+        Diag ("starting VSCode: " + $codeExe + " " + $codeArgs)
+        [void](Start-Process -FilePath $codeExe -ArgumentList $codeArgs -PassThru)
+        $swV = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($swV.Elapsed.TotalSeconds -lt 60 -and -not $codeProc) {
+            Pump 300
+            $codeProc = Get-Process -Name 'Code' -ErrorAction SilentlyContinue |
+                Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'Visual Studio Code' } |
+                Select-Object -First 1
+        }
+        if (-not $codeProc) { throw 'VSCode のウィンドウが見つからない（60 秒待機）' }
+        $codeProc.Refresh()
+        Diag ("vscode pid=" + $codeProc.Id + " title=" + $codeProc.MainWindowTitle)
+        $vscodeFg = Focus-Window -Hwnd $codeProc.MainWindowHandle
+        Diag ("vscode foreground=" + $vscodeFg)
+        # エディタが開いてタイトルにファイル名が出るまで待つ
+        $swV2 = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($swV2.Elapsed.TotalSeconds -lt 30) {
+            Pump 300
+            try { $codeProc.Refresh() } catch { }
+            if ($codeProc.HasExited) { break }
+            if ($codeProc.MainWindowTitle -match 'tsf-vscode-editor') { break }
+        }
+        $codeProc.Refresh()
+        Diag ("vscode title after wait=" + $codeProc.MainWindowTitle)
+        Pump 800
+        $vscodeLoaded = $false
+        for ($k = 0; $k -lt 30; $k++) {
+            $vscodeLoaded = Get-ModuleLoaded -ProcessName 'Code' -ModuleName $DLL_NAME
+            if ($vscodeLoaded) { break }
+            Pump 200
+        }
+        Diag ("vscode loaded tsuzuri_tsf.dll=" + $vscodeLoaded)
+
+        function Clear-VscodeText {
+            Send-Tap -Vk 0x41 -Modifiers @(0x11); Pump 120
+            [void](Send-Raw -Vk 0x2E); Pump 40; [void](Send-Raw -Vk 0x2E -Up); Pump 200
+        }
+        function Read-VscodeText {
+            return (Read-ClipboardAfterSelectAll -Hwnd $codeProc.MainWindowHandle)
+        }
+        function Invoke-VscodeTyping {
+            param([string]$Text)
+            [void](Focus-Window -Hwnd $codeProc.MainWindowHandle)
+            Clear-VscodeText
+            Send-TextVk $Text
+            Pump 400
+        }
+
+        # --- TSF-11: VSCode で nihongo + Enter → 日本語 ---
+        Invoke-VscodeTyping -Text 'nihongo'
+        Send-Tap -Vk 0x0D
+        Pump 800
+        $vEdit1 = Read-VscodeText
+        Save-Screenshot -Name 'tsf-vscode-converted.png'
+        Diag ("vscode nihongo edit=[" + $vEdit1 + "]")
+        Add-Check -Id 'TSF-11' -Case 'VSCode: nihongo + Enter → 確定「日本語」（Code.exe に tsuzuri_tsf.dll ロード）' `
+            -Pass ($vscodeLoaded -and ($vEdit1.Trim() -ceq '日本語')) `
+            -Expected 'tsuzuri_tsf.dll ロード・clipboard=[日本語]' `
+            -Actual ("loaded=" + $vscodeLoaded + " clip=[" + $vEdit1 + "] title=[" + $codeProc.MainWindowTitle + "]")
+
+        # --- TSF-14 + TSF-15: Space で候補ポップアップ → Down → Enter で にほんご ---
+        Invoke-VscodeTyping -Text 'nihongo'
+        $vWinBefore = [TsfE2ENative]::VisibleWindows()
+        Send-Tap -Vk 0x20
+        Pump 900
+        $vWinAfter = [TsfE2ENative]::VisibleWindows()
+        $vNewWin = @()
+        foreach ($w in $vWinAfter) { if ($vWinBefore -notcontains $w) { $vNewWin += $w } }
+        $vNewWinText = ($vNewWin -join "`n")
+        Save-Screenshot -Name 'tsf-vscode-candidates.png'
+        Diag ("vscode after Space new windows: [" + $vNewWinText + "]")
+        $vPopupObserved = $false
+        foreach ($w in $vNewWin) { if ($w -match 'TsuzuriTsfCandidatePopup' -or $w -match 'Tsuzuri: ') { $vPopupObserved = $true } }
+        Add-Check -Id 'TSF-14' -Case 'VSCode: Space 変換時に候補ポップアップ（TsuzuriTsfCandidatePopup）が可視ウィンドウとして出る' `
+            -Pass $vPopupObserved `
+            -Expected 'Space 前後で新規可視ウィンドウ TsuzuriTsfCandidatePopup / タイトルに候補' `
+            -Actual ("newWindows=" + $vNewWin.Count + " [" + $vNewWinText + "]") `
+            -Detail 'tsf-vscode-candidates.png 参照'
+        Send-Tap -Vk 0x28   # Down → 2 番目 にほんご
+        Pump 200
+        Send-Tap -Vk 0x0D   # Enter
+        Pump 800
+        $vEdit2 = Read-VscodeText
+        Diag ("vscode candidate edit=[" + $vEdit2 + "]")
+        Add-Check -Id 'TSF-15' -Case 'VSCode: Space → Down → Enter で 2 番目の候補「にほんご」を確定' `
+            -Pass ($vEdit2.Trim() -ceq 'にほんご') `
+            -Expected 'にほんご' -Actual ("clip=[" + $vEdit2 + "]")
+
+        # --- TSF-16: 学習辞書に記録 ---
+        $vLearnOk = $false; $vLearnDetail = ''
+        if (Test-Path -LiteralPath $learningDefault) {
+            Copy-Item -LiteralPath $learningDefault -Destination (Join-Path $script:OutDir 'tsuzuri-vscode-learning.json') -Force
+            try {
+                $vlj = Get-Content -LiteralPath $learningDefault -Raw -Encoding UTF8 | ConvertFrom-Json
+                $ventry = $null
+                if ($vlj.entries) { $ventry = $vlj.entries.nihongo }
+                $hasJp = $false; $hasHira = $false
+                if ($ventry) {
+                    foreach ($e in $ventry) {
+                        if ($e.text -eq '日本語') { $hasJp = $true }
+                        if ($e.text -eq 'にほんご') { $hasHira = $true }
+                    }
+                }
+                $vLearnOk = ($hasJp -and $hasHira)
+                $vLearnDetail = ($vlj | ConvertTo-Json -Depth 5 -Compress)
+            } catch { $vLearnDetail = ("parse err: " + $_) }
+        } else { $vLearnDetail = 'learning.json が作られていない' }
+        Add-Check -Id 'TSF-16' -Case 'VSCode での確定が学習辞書（%APPDATA%\tsuzuri\learning.json）に記録される（nihongo→日本語 / にほんご）' `
+            -Pass $vLearnOk -Expected 'entries.nihongo に 日本語 と にほんご' -Actual $vLearnDetail
+
+        # --- TSF-17: 学習後の再入力で にほんご が優先される ---
+        Invoke-VscodeTyping -Text 'nihongo'
+        Send-Tap -Vk 0x0D
+        Pump 800
+        $vEdit3 = Read-VscodeText
+        Diag ("vscode after learning edit=[" + $vEdit3 + "]")
+        Add-Check -Id 'TSF-17' -Case 'VSCode: 学習後の nihongo + Enter で直前に確定した「にほんご」が優先される' `
+            -Pass ($vEdit3.Trim() -ceq 'にほんご') -Expected 'にほんご（学習優先）' -Actual ("clip=[" + $vEdit3 + "]")
+
+        # --- TSF-18: Esc 取消 → 生ローマ字 ---
+        Invoke-VscodeTyping -Text 'nihongo'
+        Send-Tap -Vk 0x1B
+        Pump 250
+        Send-Tap -Vk 0x0D
+        Pump 800
+        $vEdit4 = Read-VscodeText
+        Diag ("vscode Esc edit=[" + $vEdit4 + "]")
+        Add-Check -Id 'TSF-18' -Case 'VSCode: nihongo + Esc + Enter → 取消で生ローマ字「nihongo」が確定する' `
+            -Pass ($vEdit4.Trim() -ceq 'nihongo') -Expected 'nihongo' -Actual ("clip=[" + $vEdit4 + "]")
+    }
+    catch {
+        Add-Case -Id 'TSF-11..18' -Case 'VSCode テストの途中で例外' -Status 'FAIL' -Detail ($_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage)
+    }
+    finally {
+        try { Get-Process -Name 'Code' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch { }
+        Pump 400
+        try { if (Test-Path -LiteralPath $profileDir) { Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction SilentlyContinue } } catch { }
+        try { if (Test-Path -LiteralPath $extDir) { Remove-Item -LiteralPath $extDir -Recurse -Force -ErrorAction SilentlyContinue } } catch { }
+    }
+}
 
 # ---------------------------------------------------------------------------
 # 後片付け
