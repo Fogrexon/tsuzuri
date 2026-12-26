@@ -411,6 +411,16 @@ jobs:
           "JIS scan0 " + [KbdProbe]::Probe($jis, 0xBA, 0, $false, 4)
           "JIS scan28 " + [KbdProbe]::Probe($jis, 0xBA, 0x28, $false, 4)
           "JIS flags0 " + [KbdProbe]::Probe($jis, 0xBA, 0x28, $false, 0)
+          Get-ChildItem 'C:\Windows\System32' -Filter 'KBD106*.dll' -ErrorAction SilentlyContinue | ForEach-Object { "file=" + $_.Name + " " + $_.Length }
+          Get-ChildItem 'C:\Windows\System32' -Filter 'KBDJPN*.dll' -ErrorAction SilentlyContinue | ForEach-Object { "file=" + $_.Name + " " + $_.Length }
+          foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts' -ErrorAction SilentlyContinue)) {
+            try {
+              $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction Stop
+              if (($p.'Layout File' -match 'KBDJPN|KBD106') -or ($k.PSChildName -match '0411')) {
+                "klid=" + $k.PSChildName + " file=" + $p.'Layout File' + " text=" + $p.'Layout Text'
+              }
+            } catch { }
+          }
           exit 0
 
       - name: TSF E2E（登録→言語プロファイル→メモ帳/Edge/VSCode で打鍵→学習辞書）
