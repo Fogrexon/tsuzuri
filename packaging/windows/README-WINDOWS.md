@@ -98,6 +98,9 @@ GPU のない GitHub Actions `windows-latest`（4 vCPU）での実測です。GP
 - 新しいインストーラを実行すると、同じ場所へプログラム・llama.cpp・モデルを上書きし、
   TSF DLL を登録解除 → 差し替え → 再登録します。
 - `%APPDATA%\tsuzuri\tsuzuri.toml` と `learning.json` は保持されます。
+- v0.2.0 以前からアップグレードした場合、既存の `tsuzuri.toml`（例のコピーで endpoint / model が空のまま）は
+  上書きされません。同梱モデルを使うには、設定画面でサイドカーを有効にして保存するか、
+  `%APPDATA%\tsuzuri\tsuzuri.toml` を削除してからインストーラを再実行して自動生成させてください。
 - **実行中の `tsuzuri-win.exe`、`llama-server.exe`、TSF TIP を使っているアプリ
   （メモ帳・ブラウザ等）をすべて終了してから**インストーラを実行してください。
   DLL やモデルが使用中だと差し替えに失敗します。アップグレード後にアプリを再起動してください。
