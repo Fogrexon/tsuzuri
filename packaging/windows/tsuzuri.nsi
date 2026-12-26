@@ -30,6 +30,18 @@ RequestExecutionLevel admin
 !include "LogicLib.nsh"
 !include "x64.nsh"
 
+; Delete a file; if it is locked (e.g. a DLL loaded into explorer.exe as a
+; dependency of the TSF DLL), schedule its deletion for the next reboot and
+; remember that a reboot is needed ($R4 = 1).
+!macro DeleteOrReboot FILE
+  ClearErrors
+  Delete "${FILE}"
+  ${If} ${Errors}
+    Delete /REBOOTOK "${FILE}"
+    StrCpy $R4 1
+  ${EndIf}
+!macroend
+
 !ifndef VERSION
   !define VERSION "0.0.0"
 !endif
@@ -368,34 +380,36 @@ Section "Uninstall"
     FindClose $0
 
   Delete "$SMPROGRAMS\Tsuzuri.lnk"
-  Delete "$INSTDIR\tsuzuri-win.exe"
-  Delete "$INSTDIR\llama-server.exe"
-  Delete "$INSTDIR\llama-server-impl.dll"
-  Delete "$INSTDIR\llama-common.dll"
-  Delete "$INSTDIR\llama.dll"
-  Delete "$INSTDIR\mtmd.dll"
-  Delete "$INSTDIR\ggml.dll"
-  Delete "$INSTDIR\ggml-base.dll"
-  Delete "$INSTDIR\ggml-cpu-*.dll"
-  Delete "$INSTDIR\ggml-vulkan.dll"
-  Delete "$INSTDIR\libomp.dll"
-  Delete "$INSTDIR\msvcp140*.dll"
-  Delete "$INSTDIR\vcruntime140*.dll"
-  Delete "$INSTDIR\concrt140.dll"
-  Delete "$INSTDIR\models\*.gguf"
-  RMDir "$INSTDIR\models"
-  Delete "$INSTDIR\tsuzuri.example.toml"
-  Delete "$INSTDIR\NOTICES.txt"
-  Delete "$INSTDIR\MODEL_CARD.md"
-  Delete "$INSTDIR\README.md"
-  Delete "$INSTDIR\README-WINDOWS.md"
-  Delete "$INSTDIR\LICENSE-MIT.txt"
-  Delete "$INSTDIR\LICENSE-APACHE.txt"
-  Delete "$INSTDIR\LICENSE-CC-BY-SA-4.0.txt"
-  Delete "$INSTDIR\LICENSE-llama.cpp-MIT.txt"
-  Delete "$INSTDIR\LICENSE-LLVM-OpenMP.txt"
+  ; All bundled files use DeleteOrReboot: TSF DLL dependencies (vcruntime140.dll,
+  ; msvcp140.dll, ...) can also be loaded into explorer.exe and therefore locked.
+  !insertmacro DeleteOrReboot "$INSTDIR\tsuzuri-win.exe"
+  !insertmacro DeleteOrReboot "$INSTDIR\llama-server.exe"
+  !insertmacro DeleteOrReboot "$INSTDIR\llama-server-impl.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\llama-common.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\llama.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\mtmd.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\ggml.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\ggml-base.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\ggml-cpu-*.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\ggml-vulkan.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\libomp.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\msvcp140*.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\vcruntime140*.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\concrt140.dll"
+  !insertmacro DeleteOrReboot "$INSTDIR\models\*.gguf"
+  RMDir /REBOOTOK "$INSTDIR\models"
+  !insertmacro DeleteOrReboot "$INSTDIR\tsuzuri.example.toml"
+  !insertmacro DeleteOrReboot "$INSTDIR\NOTICES.txt"
+  !insertmacro DeleteOrReboot "$INSTDIR\MODEL_CARD.md"
+  !insertmacro DeleteOrReboot "$INSTDIR\README.md"
+  !insertmacro DeleteOrReboot "$INSTDIR\README-WINDOWS.md"
+  !insertmacro DeleteOrReboot "$INSTDIR\LICENSE-MIT.txt"
+  !insertmacro DeleteOrReboot "$INSTDIR\LICENSE-APACHE.txt"
+  !insertmacro DeleteOrReboot "$INSTDIR\LICENSE-CC-BY-SA-4.0.txt"
+  !insertmacro DeleteOrReboot "$INSTDIR\LICENSE-llama.cpp-MIT.txt"
+  !insertmacro DeleteOrReboot "$INSTDIR\LICENSE-LLVM-OpenMP.txt"
   Delete "$INSTDIR\uninstall.exe"
-  RMDir "$INSTDIR"
+  RMDir /REBOOTOK "$INSTDIR"
 
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsuzuri"
   DeleteRegKey HKLM "Software\Tsuzuri"
@@ -404,7 +418,7 @@ Section "Uninstall"
     ; サイレント実行で勝手に再起動しないよう NSIS の再起動フラグは残さない
     SetRebootFlag false
     IfSilent +2 0
-    MessageBox MB_OK|MB_ICONINFORMATION "Tsuzuri をアンインストールしました。$\r$\n$\r$\n使用中の tsuzuri_tsf*.dll は再起動後に削除されます。"
+    MessageBox MB_OK|MB_ICONINFORMATION "Tsuzuri をアンインストールしました。$\r$\n$\r$\n使用中のファイル（tsuzuri_tsf*.dll や vcruntime140.dll など）は再起動後に削除されます。"
   ${EndIf}
   ; %APPDATA%\tsuzuri (tsuzuri.toml / learning.json) は意図的に残す
 SectionEnd

@@ -218,6 +218,8 @@ try {
         Add-Type -Namespace TsuzuriLockTest -Name Native -MemberDefinition @'
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     public static extern IntPtr LoadLibraryW(string lpLibFileName);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool FreeLibrary(IntPtr hModule);
 '@
@@ -226,7 +228,9 @@ try {
     if ($p.ExitCode -ne 0) { throw "fresh install before lock test exited with $($p.ExitCode)" }
     if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "tsuzuri_tsf.dll missing before lock test" }
     $lockedPath = $dll
-    $h = [TsuzuriLockTest.Native]::LoadLibraryW($lockedPath)
+    # LOAD_WITH_ALTERED_SEARCH_PATH (0x8): resolve dependencies (VCRUNTIME140.dll etc.)
+    # from the install directory, like the TSF loader does in explorer.exe.
+    $h = [TsuzuriLockTest.Native]::LoadLibraryExW($lockedPath, [IntPtr]::Zero, 0x8)
     if ($h -eq [IntPtr]::Zero) { throw "LoadLibraryW failed for $lockedPath (error $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()))" }
     try {
         $p = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
@@ -251,7 +255,9 @@ try {
         if ((Get-Content $learning -Raw) -ne $userLearning) { throw "locked uninstall removed learning.json" }
         $remaining = @(Get-ChildItem -LiteralPath $installDir -Recurse -File -ErrorAction SilentlyContinue)
         foreach ($r in $remaining) {
-            if ($r.Name -notlike 'tsuzuri_tsf*.dll') { throw "unexpected leftover after locked uninstall: $($r.FullName)" }
+            if (($r.Name -notlike 'tsuzuri_tsf*.dll') -and ($r.Name -notmatch '^(vcruntime|msvcp|concrt)140.*\.dll$')) {
+                throw "unexpected leftover after locked uninstall: $($r.FullName)"
+            }
         }
         Write-Host ("locked-DLL uninstall OK: remaining pending-reboot file(s): " + (($remaining | ForEach-Object { $_.Name }) -join ', '))
     } finally {

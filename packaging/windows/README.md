@@ -114,8 +114,10 @@ NSIS 3.x（Unicode 対応）を使います。導入後は `makensis -VERSION` �
 - アップグレードで新しい DLL を別名にした場合、新しく起動するアプリは新しい DLL を使う。
   既に起動中のアプリ（explorer 等）は再起動後に切り替わる。再起動なしで TSF の登録は
   新 DLL に切り替わっている。
-- アンインストール時、ロックされた `tsuzuri_tsf*.dll` だけはインストール先に残り、
-  再起動時に削除される（`PendingFileRenameOperations`）。
+- アンインストール時、ロックされた `tsuzuri_tsf*.dll` とその依存（`vcruntime140.dll` /
+  `msvcp140*.dll` など、TSF DLL が explorer.exe にロードされると一緒にロードされる）は
+  インストール先に残り、再起動時に削除される（`PendingFileRenameOperations`）。
+  削除はすべて `DeleteOrReboot` マクロ（Delete 失敗時は Delete /REBOOTOK）で行う。
 - 初回設定の `binary_path` / `model_path` は TOML のリテラル文字列（単一引用符）で書く。
   インストール先に単一引用符が含まれる場合は手動で設定し直す必要がある。
 - 初回設定は「インストーラを実行した（昇格した）ユーザー」の `%APPDATA%` に書かれる。
