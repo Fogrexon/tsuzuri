@@ -324,10 +324,15 @@ jobs:
       - name: Install NSIS (for building test installers)
         shell: pwsh
         run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+          $mk = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $mk) { $mk = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
+          if (-not (Test-Path -LiteralPath $mk)) {
             choco install nsis -y --no-progress
+            $mk = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           }
-          makensis -VERSION
+          if (-not (Test-Path -LiteralPath $mk)) { throw 'makensis not found after choco install' }
+          & $mk -VERSION
+          "MAKENSIS=$mk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Set up Python (cryptography for test signing)
         uses: actions/setup-python@v5
@@ -402,7 +407,7 @@ jobs:
           $nsi = Join-Path $brokenDir 'broken.nsi'
           $nsiText = "Unicode true`r`nOutFile `"$brokenExe`"`r`nRequestExecutionLevel admin`r`nSilentInstall silent`r`nSection`r`n  SetErrorLevel 1`r`nSectionEnd`r`n"
           [System.IO.File]::WriteAllText($nsi, $nsiText, (New-Object System.Text.UTF8Encoding($false)))
-          & makensis $nsi
+          & $env:MAKENSIS $nsi
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $brokenExe)) { throw 'broken installer build failed' }
           "old=$(Test-Path dist-old\Tsuzuri-Setup-0.3.0.exe) new=$(Test-Path dist-new\Tsuzuri-Setup-0.3.1.exe) broken=$(Test-Path $brokenExe) exeSha=$exeSha tsfSha=$tsfSha"
 
