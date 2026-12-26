@@ -437,7 +437,7 @@ try {
         -Expected '日本語（WM_GETTEXT / クリップボード）' -Actual ("edit=[" + $edit4 + "] clip=[" + $clip4 + "]")
 
     # --- TSF-20: 未確定下線（ITfDisplayAttributeProvider） ---
-    $catKey = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$CLSID\Category\Category\{046B8C80-1647-40F7-9B21-B93B81AABC1D}\$CLSID"
+    $catKey = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$CLSID\Category\Category\{046B8C80-1647-40F7-9B21-B93B81AABC1B}\$CLSID"
     $catOk = Test-Path -LiteralPath $catKey
     Clear-AppText -Hwnd $np.MainWindowHandle
     Send-TextVk 'nihongo'
@@ -449,7 +449,7 @@ try {
     Send-Tap -Vk 0x1B; Pump 150; Send-Tap -Vk 0x1B; Pump 150
     Add-Check -Id 'TSF-20' -Case '未確定下線（ITfDisplayAttributeProvider）: TIP の Category に GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER が登録され、構成中（点線）・変換中（実線）のスクリーンショットを保存' `
         -Pass $catOk `
-        -Expected ('Category\\Category\\{046B8C80-1647-40F7-9B21-B93B81AABC1D}\\' + $CLSID + ' 存在 + tsf-underline-composing.png / tsf-underline-converting.png') `
+        -Expected ('Category\\Category\\{046B8C80-1647-40F7-9B21-B93B81AABC1B}\\' + $CLSID + ' 存在 + tsf-underline-composing.png / tsf-underline-converting.png') `
         -Actual ("categoryRegistered=$catOk composingShot=" + (Test-Path -LiteralPath (Join-Path $script:OutDir 'tsf-underline-composing.png')) + " convertingShot=" + (Test-Path -LiteralPath (Join-Path $script:OutDir 'tsf-underline-converting.png'))) `
         -Detail '下線の描画はスクリーンショット（tsf-underline-*.png）で目視確認する'
 
