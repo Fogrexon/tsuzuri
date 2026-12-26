@@ -839,6 +839,15 @@ try {
             $tsfOk1 = Wait-Condition -Condition { ((Read-Notepad) -ceq '日本語') } -TimeoutMs 10000
             $swTsf1.Stop()
             $tsfOut1 = Read-Notepad; $tsfMs1 = $swTsf1.Elapsed.TotalMilliseconds
+            # TSF TIP は最初のキー入力時に遅延ロードされることがあるため、変換後にモジュールパスを再確認する
+            if (-not $tsfLoadedPath) {
+                for ($k = 0; $k -lt 25; $k++) {
+                    $tsfLoadedPath = Get-ModulePath -ProcessName 'notepad' -ModuleName 'tsuzuri_tsf.dll'
+                    if ($tsfLoadedPath) { break }
+                    Start-Sleep -Milliseconds 200
+                }
+                Diag ("notepad tsuzuri_tsf.dll path after first conversion=[" + $tsfLoadedPath + "]")
+            }
             Save-Screenshot -Name 'installer-tsf-converted.png'
             Diag ("TSF nihongo: ok=$tsfOk1 text=[$tsfOut1] ms=" + [Math]::Round($tsfMs1, 1))
             $tsfM1 = Get-MetricsSnapshot -Url $script:MetricsUrl -SavePath (Join-Path $script:OutDir 'installer-tsf-metrics-after1.txt')
