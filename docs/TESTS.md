@@ -50,6 +50,7 @@ session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput
 | T-11 | **実モデル E2E**（llama.cpp + 最終 GGUF） | 検証エディタ／メモ帳 | 可（opt-in） | 固定版の llama-server.exe と最終 GGUF を SHA-256 検証して取得し、サイドカー有効の tsuzuri-win で実モデル変換（nihongo→日本語、ashita→明日）・/metrics 増加・TSF 経由の実モデル変換が成立する。同梱インストーラ経由（T-11I）も別途検証 |
 | T-12 | **自動アップデート E2E** | インストール済みアプリ／TSF | 可（必須ゲート） | 旧→新の自己更新（署名・SHA-256 検証）、設定・学習辞書の保持、更新後の TSF 変換、ロールバック drill、auto_apply の挙動が成立する |
 | T-13 | **JIS キーボード配列の記号入力** | 検証エディタ／メモ帳（TSF） | 可 | US 配列のベースライン（`@` `_`）に加え、KBD106.DLL の JIS 配列で `_ @ [ ] : ; - ^ \` が `_@「」:;ー^\` と崩れずに確定し、JIS でもローマ字変換ができる |
+| T-14〜T-17 | **IME 競合・Backspace・フォーカス・二重入力** | 検証エディタ／メモ帳（TSF） | 可（opt-in） | MS-IME と Tsuzuri TIP / 低レベルフックの競合で二重入力がない、変換中/確定後の Backspace の区別、フォーカス変更で未確定が混入しない、前のフォームの文が反復しない |
 
 T-01〜T-06, T-08, T-09 は SPEC 5.1 / 3.3 の受け入れ確認。T-07 が本計画の追加項目（SPEC 5.3）。
 T-10 は後から追加されたタスクトレイ常駐・設定画面機能の実機確認（計画の追加項目）。
@@ -435,6 +436,32 @@ GitHub API（private Release、`${{ github.token }}`）から資産を取得し�
 - 2026-12-26 の初回実行では、TSF DLL が explorer.exe / powershell.exe にロードされていると
   **アップグレードで `tsuzuri_tsf.dll` が上書きされず旧 DLL のまま残り、ロールバックの DLL コピーも失敗する**ことが判明した（4.1.7）。
 
+
+### 2.15 T-14〜T-17 IME 競合・Backspace・フォーカス・二重入力 E2E の手順
+
+`windows-acceptance.yml` の `ime-interaction` ジョブ（`run_ime_interaction=true` の opt-in）で
+`tools/win/acceptance/Invoke-ImeInteractionE2E.ps1` を実行する。入力実装の IME 競合・二重入力・
+Backspace 修正の push 後に有効化する。
+
+1. **T-14 IME 競合**
+   - フック（tsuzuri-win）動作中 + **MS-IME** アクティブ（ja-JP の既定 tip）のメモ帳で
+     `nihongo`+Space+Enter → MS-IME の変換だけが動き、Tsuzuri 候補ポップアップが出ず、
+     trace の `consumed=true` が 0（フックは素通し）。
+   - フック + **Tsuzuri TSF TIP** が両方有効なメモ帳で `nihongo`+Enter → `日本語` が 1 回だけ
+     （二重入力・二重変換なし、trace の `consumed=true` が 0）。
+   - Tsuzuri TIP のみ / MS-IME のみでも同様に確認。
+2. **T-15 Backspace**
+   - 変換中（候補表示中）: `nihongo`+Space+Backspace+Shift+Enter → `にほん`（読みから 1 文字消えて
+     ひらがな入力に戻る）。フックと TSF の両方。
+   - 確定後: `nihongo`+Enter → `日本語`、Backspace → `日本`（アプリ側で 1 文字削除。フックの trace は
+     `consumed=false`）。フックと TSF の両方。
+3. **T-16 フォーカス変更**: 2 欄エディタ（フック）／2 つのメモ帳（TSF）で、A に `nihongo` を未確定のまま
+   入力 → B へフォーカス移動 → B で `ashita`+Enter → B は `明日` のみ、A は空（A の未確定が混入・残存しない）。
+4. **T-17 前のフォームの文章が二重に入らない**: A で `nihongo`+Enter → `日本語`、B へ移って
+   `nihongo`+Enter → B は `日本語` のみ（前の文が反復・混入しない）。フックと TSF の両方。
+   ユーザー報告「前の話の話の話…」の再現手順は、この A→B の連続入力（前の確定文が次の欄の変換に
+   混入しないこと）として自動化する。修正前の実装で再現するかは実行時に確認する。
+
 ---
 
 ## 3. 自動化
@@ -455,6 +482,7 @@ GitHub API（private Release、`${{ github.token }}`）から資産を取得し�
 | `tools/win/acceptance/Invoke-InstallerRealModelE2E.ps1` | T-11 インストーラ経路 E2E（T-11I）: 同梱インストーラ v0.3.0 を /S で入れ、--config なし・TSUZURI_* なしで tsuzuri-win と TSF の実モデル変換、/metrics、30 字 p95、アップグレードで設定保持、アンインストールで同梱物削除・%APPDATA% 保持を確認 |
 | `tools/win/acceptance/Invoke-UpdaterE2E.ps1` | T-12 自動アップデート E2E（署名マニフェスト、手動適用、保持、TSF 変換、ロールバック drill、auto_apply） |
 | `tools/win/acceptance/updater_e2e_sign.py` | T-12 用の使い捨て Ed25519 鍵生成と署名マニフェスト（latest.json / latest.json.sig）生成 |
+| `tools/win/acceptance/Invoke-ImeInteractionE2E.ps1` | T-14〜T-17 IME 競合・Backspace・フォーカス・前フォームの二重入力 E2E（`ime-interaction` ジョブ、opt-in） |
 | `tools/win/acceptance/README.md` | 受入テストの実行手順 |
 
 CI ワークフロー `.github/workflows/windows-acceptance.yml`（`workflow_dispatch`）で上記を実行する
@@ -819,6 +847,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - T-11I: アンインストールで `tsuzuri_tsf.dll` が explorer/powershell にロードされていると残る（入力発布へ修正依頼中、4.1.6 参照）。
   同梱インストーラの v0.3.0 のみを検証（他バージョンのアップグレード経路は未実施）。30 字 p95 は参考値で目標 300ms 未達。
   テストは `real-model` ジョブ（opt-in）内で実行される。
+- T-14〜T-17: 入力実装の IME 競合・二重入力・Backspace 修正の push 待ち（未実行）。実行は `run_ime_interaction=true` で行う。
 - T-12: 旧版 0.3.0 / 新版 0.3.1 はテスト用にビルドしたもの（公開 Release の 0.3.0 には updater が入っていないため）。
   署名はテスト用 Ed25519 鍵（`public_key_override`）で検証し、本番公開鍵での実更新は未実施。
   テスト用 manifest / installer はローカル HTTP サーバで配信。UAC はランナーが昇格済みのためプロンプトなしで実行された
