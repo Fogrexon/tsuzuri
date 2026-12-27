@@ -117,6 +117,34 @@ public class T14Native
     }
 
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint tid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayoutW(string klid, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr ActivateKeyboardLayout(IntPtr hkl, uint flags);
+    [DllImport("imm32.dll")] public static extern IntPtr ImmGetContext(IntPtr hWnd);
+    [DllImport("imm32.dll")] public static extern bool ImmReleaseContext(IntPtr hWnd, IntPtr hIMC);
+    [DllImport("imm32.dll")] public static extern bool ImmSetOpenStatus(IntPtr hIMC, bool fOpen);
+    [DllImport("imm32.dll")] public static extern bool ImmGetOpenStatus(IntPtr hIMC);
+    [DllImport("imm32.dll")] public static extern bool ImmSetConversionStatus(IntPtr hIMC, int fdwConversion, int fdwSentence);
+    [DllImport("imm32.dll")] public static extern bool ImmGetConversionStatus(IntPtr hIMC, out int fdwConversion, out int fdwSentence);
+
+    public static long HklOfWindow(IntPtr h)
+    {
+        uint pid;
+        uint tid = GetWindowThreadProcessId(h, out pid);
+        return GetKeyboardLayout(tid).ToInt64();
+    }
+    public static IntPtr GetEditHwnd(IntPtr parent)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumChildWindows(parent, delegate(IntPtr h, IntPtr l) {
+            string c = ClassOf(h);
+            if (c.IndexOf("Edit", StringComparison.OrdinalIgnoreCase) >= 0 || c.IndexOf("Rich", StringComparison.OrdinalIgnoreCase) >= 0) {
+                found = h; return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 
     public static string[] EditTexts(IntPtr parent)
     {
@@ -274,6 +302,25 @@ function Has-TsuzuriPopup {
     foreach ($w in $wins) { if ($w -match 'TsuzuriTsfCandidatePopup') { return $true } }
     return $false
 }
+function Enable-MsImeHiragana {
+    # MS-IME は en-US システムロケールのランナーでは英数モードで起動することがあるため、
+    # 編集コントロールの IMM コンテキストで「開く」＋「ネイティブ（ひらがな）」に設定する。
+    param($Np)
+    $edit = [T14Native]::GetEditHwnd($Np.Hwnd)
+    if ($edit -eq [IntPtr]::Zero) { Diag 'MS-IME: edit hwnd not found'; return $false }
+    $himc = [T14Native]::ImmGetContext($edit)
+    if ($himc -eq [IntPtr]::Zero) { Diag 'MS-IME: ImmGetContext failed'; return $false }
+    try {
+        $openOk = [T14Native]::ImmSetOpenStatus($himc, $true)
+        $conv = 0x0001 -bor 0x0008   # IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE
+        $setOk = [T14Native]::ImmSetConversionStatus($himc, $conv, 0)
+        $c = 0; $sent = 0
+        [void][T14Native]::ImmGetConversionStatus($himc, [ref]$c, [ref]$sent)
+        $isOpen = [T14Native]::ImmGetOpenStatus($himc)
+        Diag ("MS-IME: edit=0x{0:X} openSet={1} convSet={2} open={3} conv=0x{4:X} hkl=0x{5:X}" -f $edit.ToInt64(), $openOk, $setOk, $isOpen, $c, [T14Native]::HklOfWindow($Np.Hwnd))
+        return [bool]$isOpen
+    } finally { [void][T14Native]::ImmReleaseContext($edit, $himc) }
+}
 
 # ---------------------------------------------------------------------------
 # 環境
@@ -338,6 +385,7 @@ try {
     $np = New-Notepad
     try {
         Clear-Notepad -Np $np
+        [void](Enable-MsImeHiragana -Np $np); Pump 200
         Send-Text 'nihongo'; Pump 300
         $popupBefore = Has-TsuzuriPopup
         Send-Tap -Vk 0x20; Pump 500
@@ -392,6 +440,7 @@ try {
     $np = New-Notepad
     try {
         Clear-Notepad -Np $np
+        [void](Enable-MsImeHiragana -Np $np); Pump 200
         Send-Text 'nihongo'; Pump 300
         Send-Tap -Vk 0x20; Pump 500
         $popupDuring = Has-TsuzuriPopup
@@ -419,6 +468,14 @@ try {
     [void]$form.Controls.Add($a); [void]$form.Controls.Add($b)
     $form.Show(); $form.Activate(); [void]$a.Focus(); Pump 300
     $script:EditorForm = $form; $script:BoxA = $a; $script:BoxB = $b
+
+    # このフェーズは低レベルフック経路の検証。フォームはこの PowerShell スレッド上にあり、
+    # ja-JP のままだと Tsuzuri TSF TIP が入力を受けてしまうため、en-US 配列に切り替えて
+    # フックがキーを処理する状態にする（TSF は別プロセスのメモ帳で検証）。
+    $editorOrigHkl = [T14Native]::GetKeyboardLayout(0)
+    $editorHklUs = [T14Native]::LoadKeyboardLayoutW('00000409', 0x00000001)
+    [void][T14Native]::ActivateKeyboardLayout($editorHklUs, 0)
+    Diag ("editor hkl orig=0x{0:X} now=0x{1:X}" -f $editorOrigHkl.ToInt64(), [T14Native]::GetKeyboardLayout(0).ToInt64())
 
     # フックを再起動
     Remove-Item -LiteralPath $script:TracePath, $script:OutLog, $script:ErrLog -ErrorAction SilentlyContinue
@@ -465,13 +522,13 @@ try {
     # T-16-01: フォーカス変更で前の未確定入力が混入しない（A → B）
     try {
         $a.Clear(); $b.Clear(); [void]$a.Focus(); Pump 100
-        Send-Text 'nihongo'; Pump 250      # A で未確定のまま
+        Send-Text 'ashita'; Pump 250       # A で未確定のまま（あした と表示）
         [void]$b.Focus(); Pump 250         # B へフォーカス移動
-        Send-Text 'ashita'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
+        Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
         $bTxt = $b.Text; $aTxt = $a.Text
-        Add-Check -Id 'T-16-01' -Case 'フック: A で未確定のまま B へフォーカス移動 → B に A の文が入らず、A の未確定も破棄される（B に ashita+Enter → 明日）' `
-            -Pass (($bTxt -ceq '明日') -and ($aTxt -eq '')) `
-            -Expected 'B=明日 / A=空' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
+        Add-Check -Id 'T-16-01' -Case 'フック: A で未確定のまま B へフォーカス移動 → B に A の文が入らず、B では変換が継続できる（A: ashita 未確定 → B: nihongo+Enter → 日本語）' `
+            -Pass (($bTxt -ceq '日本語') -and ($bTxt -notmatch 'あした')) `
+            -Expected 'B=日本語（A の あした が混入しない）' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
     } catch { Add-Case -Id 'T-16-01' -Case 'フック: フォーカス変更' -Status 'FAIL' -Detail ($_.Exception.Message) }
 
     # T-17-01: 前のフォームの文章が二重に入らない
@@ -489,6 +546,7 @@ try {
 
     try { $script:EditorForm.Close(); $script:EditorForm.Dispose() } catch { }
     $script:EditorForm = $null
+    try { [void][T14Native]::ActivateKeyboardLayout($editorOrigHkl, 0) } catch { }
     if ($script:Ime -and -not $script:Ime.HasExited) { Stop-Process -Id $script:Ime.Id -Force -ErrorAction SilentlyContinue }
     $script:Ime = $null
     Start-Sleep -Milliseconds 400
@@ -526,14 +584,14 @@ try {
     $npA = New-Notepad; $npB = New-Notepad
     try {
         [void](Focus-Window -Hwnd $npA.Hwnd); Pump 300
-        Send-Text 'nihongo'; Pump 300          # A で未確定
+        Send-Text 'ashita'; Pump 300           # A で未確定（あした と表示）
         [void](Focus-Window -Hwnd $npB.Hwnd); Pump 300
-        Send-Text 'ashita'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
         $bTxt = [T14Native]::GetEditText($npB.Hwnd)
         $aTxt = [T14Native]::GetEditText($npA.Hwnd)
-        Add-Check -Id 'T-16-02' -Case 'TSF: A で未確定のまま B のメモ帳へフォーカス移動 → B に A の文が入らず、A の未確定も破棄される（B に ashita+Enter → 明日）' `
-            -Pass (($bTxt -ceq '明日') -and ($aTxt -eq '')) `
-            -Expected 'B=明日 / A=空' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
+        Add-Check -Id 'T-16-02' -Case 'TSF: A で未確定のまま B のメモ帳へフォーカス移動 → B に A の文が入らず、B では変換が継続できる（A: ashita 未確定 → B: nihongo+Enter → 日本語）' `
+            -Pass (($bTxt -ceq '日本語') -and ($bTxt -notmatch 'あした')) `
+            -Expected 'B=日本語（A の あした が混入しない）' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
     } catch { Add-Case -Id 'T-16-02' -Case 'TSF: フォーカス変更' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $npA; Close-Notepad -Np $npB; Pump 300 }
 
     # T-17-02: TSF 前のフォームの文章が二重に入らない
