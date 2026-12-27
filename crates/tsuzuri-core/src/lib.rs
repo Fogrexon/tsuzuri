@@ -48,7 +48,8 @@ pub use romaji_variants::{
     KNOWN_VARIANTS,
 };
 pub use state::{
-    CompositionView, ImeAction, ImeMode, ImePhase, ImeSession, KeyCode, KeyEvent, Modifiers,
+    extract_live_left_context, CompositionView, ImeAction, ImeMode, ImePhase, ImeSession, KeyCode,
+    KeyEvent, Modifiers,
 };
 pub use updater::{
     evaluate_post_install_health, evaluate_post_install_health_ex, installer_filename_for,

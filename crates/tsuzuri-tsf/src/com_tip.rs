@@ -50,8 +50,9 @@ use windows::Win32::UI::TextServices::{
     ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession,
     ITfEditSession_Impl, ITfInputProcessorProfiles, ITfInsertAtSelection, ITfKeyEventSink,
     ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
-    ITfThreadMgr, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_CT_NONE, TF_DA_COLOR,
-    TF_DISPLAYATTRIBUTE, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_LS_DOT, TF_LS_SOLID,
+    ITfThreadMgr, TF_ANCHOR_START, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_CT_NONE,
+    TF_DA_COLOR, TF_DISPLAYATTRIBUTE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY,
+    TF_LS_DOT, TF_LS_SOLID, TF_SELECTION,
 };
 
 use tsuzuri_core::{
@@ -348,6 +349,77 @@ impl IEnumTfDisplayAttributeInfo_Impl for TsuzuriEnumDisplayAttributeInfo_Impl {
         } else {
             Err(Error::from(S_FALSE))
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Read-only ITfEditSession reading live left context from the active ITfContext
+// (only invoked when `[engine] use_left_context = true`; never accumulated internally).
+// ---------------------------------------------------------------------------
+
+#[implement(ITfEditSession)]
+struct TsuzuriReadLeftContextSession {
+    context: ITfContext,
+    composition_slot: std::rc::Rc<RefCell<Option<ITfComposition>>>,
+    result_out: std::rc::Rc<RefCell<Option<String>>>,
+}
+
+impl ITfEditSession_Impl for TsuzuriReadLeftContextSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
+        const MAX_PRECEDING_UTF16: usize = 64;
+
+        // Locate the anchor right before the current composition (or selection).
+        let anchor_range = if let Some(ref comp) = *self.composition_slot.borrow() {
+            unsafe { comp.GetRange().ok() }
+        } else {
+            let mut sel = [TF_SELECTION::default(); 1];
+            let mut fetched: u32 = 0;
+            if unsafe { self.context.GetSelection(ec, 0, &mut sel, &mut fetched) }.is_ok()
+                && fetched > 0
+            {
+                unsafe { std::mem::ManuallyDrop::take(&mut sel[0].range) }
+            } else {
+                None
+            }
+        };
+
+        let Some(range) = anchor_range else {
+            return Ok(());
+        };
+        let Ok(cloned) = (unsafe { range.Clone() }) else {
+            return Ok(());
+        };
+        if unsafe { cloned.Collapse(ec, TF_ANCHOR_START) }.is_err() {
+            return Ok(());
+        }
+
+        let mut shifted: i32 = 0;
+        if unsafe {
+            cloned.ShiftStart(
+                ec,
+                -(MAX_PRECEDING_UTF16 as i32),
+                &mut shifted,
+                std::ptr::null(),
+            )
+        }
+        .is_err()
+        {
+            return Ok(());
+        }
+        if shifted >= 0 {
+            return Ok(());
+        }
+
+        let mut buf = [0u16; MAX_PRECEDING_UTF16];
+        let mut text_len: u32 = 0;
+        if unsafe { cloned.GetText(ec, 0, &mut buf, &mut text_len) }.is_ok() && text_len > 0 {
+            let len = (text_len as usize).min(buf.len());
+            let preceding = String::from_utf16_lossy(&buf[..len]);
+            if let Ok(mut out) = self.result_out.try_borrow_mut() {
+                *out = Some(preceding);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -808,12 +880,46 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
             return Ok(BOOL(0));
         };
 
+        // If `[engine] use_left_context = true` AND this key triggers conversion, read
+        // the live preceding text directly from `ITfContext` (zero internal caching).
+        let live_left_ctx: Option<String> = {
+            let read_plan = {
+                let guard = self.state.borrow();
+                guard.as_ref().and_then(|active| {
+                    if active.core.needs_live_left_context(event) {
+                        Some((active.client_id, std::rc::Rc::clone(&active.composition)))
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some((client_id, comp_slot)) = read_plan {
+                let result_out = std::rc::Rc::new(RefCell::new(None));
+                let read_session: ITfEditSession = TsuzuriReadLeftContextSession {
+                    context: context.clone(),
+                    composition_slot: comp_slot,
+                    result_out: std::rc::Rc::clone(&result_out),
+                }
+                .into();
+                let _ = unsafe {
+                    context.RequestEditSession(client_id, &read_session, TF_ES_SYNC | TF_ES_READ)
+                };
+                let taken = result_out.borrow_mut().take();
+                taken
+            } else {
+                None
+            }
+        };
+
         let (eaten, ops, view_snapshot, display_attr_atom, client_id, comp_slot) = {
             let mut guard = self.state.borrow_mut();
             let Some(active) = guard.as_mut() else {
                 return Ok(BOOL(0));
             };
-            match active.core.process_key(event) {
+            match active
+                .core
+                .process_key_with_live_context(event, live_left_ctx.as_deref())
+            {
                 Ok((eaten, ops)) => {
                     let view = active.core.session().view();
                     let attr_atom = active

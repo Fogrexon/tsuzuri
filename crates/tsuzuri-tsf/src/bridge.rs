@@ -173,8 +173,32 @@ impl TsfTipCore {
         }
     }
 
+    /// Returns `true` iff `event` is about to trigger conversion while `use_left_context`
+    /// is explicitly enabled, so the TSF layer should query live preceding text from
+    /// `ITfContext` right before calling [`Self::process_key_with_live_context`].
+    pub fn needs_live_left_context(&self, event: KeyEvent) -> bool {
+        self.session.use_left_context()
+            && self.session.mode() == ImeMode::Hiragana
+            && self.session.phase() == ImePhase::Composing
+            && !event.modifiers.shift
+            && !event.modifiers.ctrl
+            && !event.modifiers.alt
+            && matches!(event.code, KeyCode::Enter | KeyCode::Space | KeyCode::Convert)
+    }
+
     /// Processes a key event for `ITfKeyEventSink::OnKeyDown`, returning `(eaten, edit_ops)`.
     pub fn process_key(&mut self, event: KeyEvent) -> Result<(bool, Vec<TsfEditOp>), FrontendError> {
+        self.process_key_with_live_context(event, None)
+    }
+
+    /// Processes a key event using optional live preceding form text (read directly from
+    /// TSF `ITfContext` before the caret when `engine.use_left_context = true`).
+    pub fn process_key_with_live_context(
+        &mut self,
+        event: KeyEvent,
+        live_left_context: Option<&str>,
+    ) -> Result<(bool, Vec<TsfEditOp>), FrontendError> {
+        self.session.set_live_left_context(live_left_context);
         let mut collector = TsfEditCollector::default();
         let eaten = dispatch_key_event(&mut self.session, &mut collector, event)?;
         Ok((eaten, collector.ops))
@@ -334,12 +358,12 @@ mod tests {
             .with_use_left_context(true);
         let mut tip = TsfTipCore::new(session);
 
-        // Commit "日本語" so left_context is populated when enabled.
+        // Commit "日本語" -> TSF never accumulates internal left_context across commits.
         for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E, 0x47, 0x4F, 0x0D] {
             let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
             let _ = tip.process_key(ev).unwrap();
         }
-        assert!(!tip.session().left_context().is_empty());
+        assert!(tip.session().left_context().is_empty());
 
         // Start composing "にほん" in field A.
         for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E] {
@@ -348,7 +372,7 @@ mod tests {
         }
         assert_eq!(tip.session().phase(), ImePhase::Composing);
 
-        // Focus leaves window -> uncommitted composition & left_context cleared.
+        // Focus leaves window -> uncommitted composition & transient context cleared.
         assert!(tip.on_focus_lost());
         assert_eq!(tip.session().phase(), ImePhase::Empty);
         assert!(tip.session().left_context().is_empty());
@@ -362,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn tsf_default_session_omits_left_context_across_consecutive_commits() {
+    fn tsf_live_form_context_is_used_only_when_enabled_and_never_cached() {
         use std::sync::{Arc, Mutex};
         use tsuzuri_core::{ConversionEngine, ConversionError, ConversionRequest, ConversionResult};
 
@@ -380,23 +404,54 @@ mod tests {
             }
         }
 
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let mut tip = TsfTipCore::new(ImeSession::new(Box::new(CaptureLeftContext(Arc::clone(
-            &captured,
-        )))));
-
-        // Sentence 1: "nihongo" + Enter -> "日本語"
-        for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E, 0x47, 0x4F, 0x0D] {
+        // 1. Default (use_left_context = false): needs_live_left_context is false and
+        //    ConversionRequest.left_context is always empty even if form text is supplied.
+        let captured_default = Arc::new(Mutex::new(Vec::new()));
+        let mut tip_default = TsfTipCore::new(ImeSession::new(Box::new(CaptureLeftContext(
+            Arc::clone(&captured_default),
+        ))));
+        for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E, 0x47, 0x4F] {
             let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
-            let _ = tip.process_key(ev).unwrap();
+            let _ = tip_default.process_key(ev).unwrap();
         }
-        // Sentence 2: "tsuduri" + Enter -> "綴り"
-        for vk in [0x54u16, 0x53, 0x55, 0x44, 0x55, 0x52, 0x49, 0x0D] {
-            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
-            let _ = tip.process_key(ev).unwrap();
-        }
+        let enter = translate_tsf_vk(0x0D, Modifiers::none()).unwrap();
+        assert!(!tip_default.needs_live_left_context(enter));
+        let _ = tip_default
+            .process_key_with_live_context(enter, Some("前の文"))
+            .unwrap();
+        assert_eq!(*captured_default.lock().unwrap(), vec![String::new()]);
 
-        assert_eq!(*captured.lock().unwrap(), vec![String::new(), String::new()]);
+        // 2. Enabled (use_left_context = true): live form text from ITfContext is passed
+        //    on Enter/Space, while an empty form (e.g. after Delete or field switch) sends "".
+        let captured_enabled = Arc::new(Mutex::new(Vec::new()));
+        let mut tip_enabled = TsfTipCore::new(
+            ImeSession::new(Box::new(CaptureLeftContext(Arc::clone(&captured_enabled))))
+                .with_use_left_context(true),
+        );
+
+        // Form currently holds "1行目\n今日は" before the caret
+        for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E, 0x47, 0x4F] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            let _ = tip_enabled.process_key(ev).unwrap();
+        }
+        assert!(tip_enabled.needs_live_left_context(enter));
+        let _ = tip_enabled
+            .process_key_with_live_context(enter, Some("1行目\n今日は"))
+            .unwrap();
+
+        // Next conversion in an empty form (user cleared text or switched fields) -> ""
+        for vk in [0x54u16, 0x53, 0x55, 0x44, 0x55, 0x52, 0x49] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            let _ = tip_enabled.process_key(ev).unwrap();
+        }
+        let _ = tip_enabled
+            .process_key_with_live_context(enter, Some(""))
+            .unwrap();
+
+        assert_eq!(
+            *captured_enabled.lock().unwrap(),
+            vec!["今日は".to_string(), String::new()]
+        );
     }
 
     #[test]

@@ -172,8 +172,30 @@ pub enum ImeAction {
 
 const MAX_LEFT_CONTEXT_CHARS: usize = 64;
 
+/// Normalizes live preceding text read from an active form (e.g. TSF `ITfContext`)
+/// into a bounded single-line left-context string (at most 64 trailing characters
+/// after the last newline).
+pub fn extract_live_left_context(preceding_text: &str) -> String {
+    let last_line = preceding_text
+        .rsplit(['\n', '\r'])
+        .next()
+        .unwrap_or("");
+    let char_count = last_line.chars().count();
+    if char_count <= MAX_LEFT_CONTEXT_CHARS {
+        last_line.to_string()
+    } else {
+        let skip = char_count - MAX_LEFT_CONTEXT_CHARS;
+        last_line.chars().skip(skip).collect()
+    }
+}
+
 /// Core IME session owning the lattice DP romaji converter, state machine,
-/// left context, learning dictionary, and pluggable conversion engine.
+/// learning dictionary, and pluggable conversion engine.
+///
+/// By design, `ImeSession` does NOT accumulate previously committed sentences
+/// internally (preventing drift when the user edits/clears a form or switches fields).
+/// When `use_left_context` is explicitly enabled, the platform frontend (TSF) supplies
+/// the live preceding text directly from the active form right before conversion.
 pub struct ImeSession {
     mode: ImeMode,
     phase: ImePhase,
@@ -183,7 +205,7 @@ pub struct ImeSession {
     showing_raw_romaji: bool,
     candidates: Vec<ConversionCandidate>,
     selected_index: usize,
-    left_context: String,
+    live_left_context: Option<String>,
     use_left_context: bool,
     enter_behavior: EnterBehavior,
     max_candidates: usize,
@@ -202,7 +224,7 @@ impl ImeSession {
             showing_raw_romaji: false,
             candidates: Vec::new(),
             selected_index: 0,
-            left_context: String::new(),
+            live_left_context: None,
             use_left_context: false,
             enter_behavior: EnterBehavior::ConvertAndCommit,
             max_candidates: 5,
@@ -214,13 +236,28 @@ impl ImeSession {
     pub fn with_use_left_context(mut self, enabled: bool) -> Self {
         self.use_left_context = enabled;
         if !enabled {
-            self.left_context.clear();
+            self.live_left_context = None;
         }
         self
     }
 
     pub fn use_left_context(&self) -> bool {
         self.use_left_context
+    }
+
+    /// Supplies a single-shot live left-context snapshot read directly from the
+    /// active form (e.g. TSF `ITfContext` text preceding the caret).
+    ///
+    /// Consumed once by the next conversion and never accumulated across commits.
+    /// Ignored when `use_left_context == false` (default).
+    pub fn set_live_left_context(&mut self, preceding_text: Option<&str>) {
+        if !self.use_left_context {
+            self.live_left_context = None;
+            return;
+        }
+        self.live_left_context = preceding_text
+            .map(extract_live_left_context)
+            .filter(|s| !s.is_empty());
     }
 
     pub fn with_enter_behavior(mut self, behavior: EnterBehavior) -> Self {
@@ -263,7 +300,7 @@ impl ImeSession {
     }
 
     pub fn left_context(&self) -> &str {
-        &self.left_context
+        self.live_left_context.as_deref().unwrap_or("")
     }
 
     fn current_hiragana(&self) -> String {
@@ -309,7 +346,7 @@ impl ImeSession {
         }
     }
 
-    /// Resets the current composition (e.g. on Esc×2 or external termination) without changing mode or context.
+    /// Resets the current composition (e.g. on Esc×2 or external termination) without changing mode.
     pub fn reset_composition(&mut self) {
         self.romaji.clear();
         self.lattice_result = None;
@@ -317,18 +354,17 @@ impl ImeSession {
         self.showing_raw_romaji = false;
         self.candidates.clear();
         self.selected_index = 0;
+        self.live_left_context = None;
         self.phase = ImePhase::Empty;
     }
 
-    /// Resets composition AND clears `left_context` when keyboard focus moves to a
-    /// different window or input field so text from a previous form never leaks or
-    /// repeats into the next input field.
+    /// Resets any uncommitted composition and transient live context when focus moves,
+    /// the mouse is clicked, or external editing/navigation keys are pressed.
     ///
     /// Returns `true` if there was an active non-empty composition that was discarded.
     pub fn reset_for_focus_change(&mut self) -> bool {
         let had_composition = self.phase != ImePhase::Empty || !self.romaji.is_empty();
         self.reset_composition();
-        self.left_context.clear();
         had_composition
     }
 
@@ -394,7 +430,6 @@ impl ImeSession {
                     };
                     self.reset_composition();
                     if !text.is_empty() {
-                        self.push_left_context(&text);
                         return ImeAction::Commit {
                             text,
                             view: self.view(),
@@ -486,7 +521,6 @@ impl ImeSession {
                     self.current_hiragana()
                 };
                 self.reset_composition();
-                self.push_left_context(&text);
                 ImeAction::Commit {
                     text,
                     view: self.view(),
@@ -500,7 +534,6 @@ impl ImeSession {
                 if self.showing_raw_romaji {
                     let text = self.romaji.raw().to_string();
                     self.reset_composition();
-                    self.push_left_context(&text);
                     ImeAction::Commit {
                         text,
                         view: self.view(),
@@ -512,7 +545,6 @@ impl ImeSession {
                     let text = self.current_hiragana();
                     self.learning.record(&raw, &text);
                     self.reset_composition();
-                    self.push_left_context(&text);
                     ImeAction::Commit {
                         text,
                         view: self.view(),
@@ -566,7 +598,6 @@ impl ImeSession {
                     .unwrap_or_else(|| self.current_hiragana());
                 self.learning.record(&raw, &text);
                 self.reset_composition();
-                self.push_left_context(&text);
                 ImeAction::Commit {
                     text,
                     view: self.view(),
@@ -607,7 +638,6 @@ impl ImeSession {
                     .unwrap_or_else(|| self.current_hiragana());
                 self.learning.record(&prev_raw, &committed);
                 self.reset_composition();
-                self.push_left_context(&committed);
 
                 let decoded = self.romaji.push_char(ch);
                 self.lattice_result = Some(decoded);
@@ -639,12 +669,13 @@ impl ImeSession {
         let learned = self.learning.lookup(&raw_romaji);
 
         // SPEC.md §3.4: Fast path for cost == 0.0 -> do NOT attach raw_romaji.
-        // Only pass `left_context` when explicitly enabled (`engine.use_left_context = true`);
-        // default is empty so left-context-free models never echo previous sentences.
+        // Consume any one-shot live form context supplied by the frontend (TSF only)
+        // when `engine.use_left_context = true`. Never accumulated internally across commits.
+        let live_ctx = self.live_left_context.take();
         let req = ConversionRequest {
             reading: reading.clone(),
             left_context: if self.use_left_context {
-                self.left_context.clone()
+                live_ctx.unwrap_or_default()
             } else {
                 String::new()
             },
@@ -685,7 +716,6 @@ impl ImeSession {
                     let text = merged[0].text.clone();
                     self.learning.record(&raw_romaji, &text);
                     self.reset_composition();
-                    self.push_left_context(&text);
                     ImeAction::Commit {
                         text,
                         view: self.view(),
@@ -701,18 +731,6 @@ impl ImeSession {
                 message: err.to_string(),
                 view: self.view(),
             },
-        }
-    }
-
-    fn push_left_context(&mut self, committed: &str) {
-        if !self.use_left_context {
-            return;
-        }
-        self.left_context.push_str(committed);
-        let char_count = self.left_context.chars().count();
-        if char_count > MAX_LEFT_CONTEXT_CHARS {
-            let skip = char_count - MAX_LEFT_CONTEXT_CHARS;
-            self.left_context = self.left_context.chars().skip(skip).collect();
         }
     }
 }
@@ -936,22 +954,26 @@ mod tests {
     fn focus_change_discards_uncommitted_composition_and_clears_left_context() {
         let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()))
             .with_use_left_context(true);
-        // Field A: uncommitted "nihongo"
+        // Field A: uncommitted "nihongo" + transient live form context
         type_ascii(&mut session, "nihongo");
+        session.set_live_left_context(Some("前の欄"));
         assert_eq!(session.phase(), ImePhase::Composing);
+        assert_eq!(session.left_context(), "前の欄");
         assert!(session.reset_for_focus_change());
         assert_eq!(session.phase(), ImePhase::Empty);
         assert_eq!(session.view().raw_romaji, "");
+        assert_eq!(session.left_context(), "");
 
-        // Field B: type "tsuduri" + Enter -> only field B text is committed
+        // Field B: type "tsuduri" + Enter -> only field B text is committed;
+        // nothing is accumulated internally in `left_context`.
         type_ascii(&mut session, "tsuduri");
         match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
             ImeAction::Commit { text, .. } => assert_eq!(text, "綴り"),
             other => panic!("expected Commit(綴り), got {other:?}"),
         }
-        assert_eq!(session.left_context(), "綴り");
+        assert_eq!(session.left_context(), "");
 
-        // Moving to field C clears left_context so previous form text does not bleed
+        // Moving to field C leaves composition & context empty.
         assert!(!session.reset_for_focus_change());
         assert_eq!(session.left_context(), "");
         type_ascii(&mut session, "nihongo");
@@ -1081,20 +1103,23 @@ mod tests {
     }
 
     #[test]
-    fn left_context_is_omitted_by_default_and_sent_only_when_enabled() {
+    fn left_context_is_never_accumulated_internally_and_uses_live_form_text_only_when_enabled() {
         use crate::converter::{build_jinen_zenz_prompt, JINEN_ZENZ_CONTEXT_TAG};
 
-        // 1. Default (use_left_context = false): ConversionRequest.left_context MUST stay empty.
+        // 1. Default (use_left_context = false): even if live form text is provided,
+        //    ConversionRequest.left_context MUST remain empty.
         let default_log = Arc::new(Mutex::new(Vec::new()));
         let mut default_session = ImeSession::new(Box::new(RecordingEngine {
             requests: Arc::clone(&default_log),
         }));
         type_ascii(&mut default_session, "nihongo");
+        default_session.set_live_left_context(Some("前の文"));
         match default_session.handle_key(KeyEvent::key(KeyCode::Enter)) {
             ImeAction::Commit { text, .. } => assert_eq!(text, "日本語"),
             other => panic!("expected Commit(日本語), got {other:?}"),
         }
         type_ascii(&mut default_session, "tsuduri");
+        default_session.set_live_left_context(Some("日本語"));
         match default_session.handle_key(KeyEvent::key(KeyCode::Enter)) {
             ImeAction::Commit { text, .. } => assert_eq!(text, "綴り"),
             other => panic!("expected Commit(綴り), got {other:?}"),
@@ -1110,26 +1135,46 @@ mod tests {
             "default jinen_zenz prompt must not include previous sentence or \\uEE02: {prompt2:?}"
         );
 
-        // 2. Opt-in (use_left_context = true): previous committed text IS passed to engine.
+        // 2. Opt-in (use_left_context = true):
+        //    - Committing sentence 1 does NOT internally accumulate left_context.
+        //    - Only explicit live form text (e.g. from TSF ITfContext) is passed, and
+        //      an empty form produces empty left_context.
         let enabled_log = Arc::new(Mutex::new(Vec::new()));
         let mut enabled_session = ImeSession::new(Box::new(RecordingEngine {
             requests: Arc::clone(&enabled_log),
         }))
         .with_use_left_context(true);
+
+        // Sentence 1 with empty form -> empty left_context
         type_ascii(&mut enabled_session, "nihongo");
         let _ = enabled_session.handle_key(KeyEvent::key(KeyCode::Enter));
+
+        // Sentence 2 WITHOUT live form context (e.g. hook or cleared form) -> STILL empty!
         type_ascii(&mut enabled_session, "tsuduri");
         let _ = enabled_session.handle_key(KeyEvent::key(KeyCode::Enter));
 
+        // Sentence 3 WITH live form text (multiline -> only current line, capped at 64 chars)
+        type_ascii(&mut enabled_session, "henkan");
+        enabled_session.set_live_left_context(Some("1行目\n今日は"));
+        let _ = enabled_session.handle_key(KeyEvent::key(KeyCode::Enter));
+
         let enabled_reqs = enabled_log.lock().unwrap();
-        assert_eq!(enabled_reqs.len(), 2);
+        assert_eq!(enabled_reqs.len(), 3);
         assert_eq!(enabled_reqs[0].left_context, "");
-        assert_eq!(enabled_reqs[1].left_context, "日本語");
-        let enabled_prompt2 = build_jinen_zenz_prompt(&enabled_reqs[1]);
-        assert!(
-            enabled_prompt2.starts_with(&format!("{JINEN_ZENZ_CONTEXT_TAG}日本語")),
-            "opt-in jinen_zenz prompt should carry left context: {enabled_prompt2:?}"
+        assert_eq!(
+            enabled_reqs[1].left_context, "",
+            "must never accumulate previous commits internally"
         );
+        assert_eq!(enabled_reqs[2].left_context, "今日は");
+        let enabled_prompt3 = build_jinen_zenz_prompt(&enabled_reqs[2]);
+        assert!(
+            enabled_prompt3.starts_with(&format!("{JINEN_ZENZ_CONTEXT_TAG}今日は")),
+            "opt-in live form context should be passed to jinen_zenz prompt: {enabled_prompt3:?}"
+        );
+
+        // Truncation check: > 64 chars keeps only trailing 64 chars on the current line.
+        let long_line = "あ".repeat(80);
+        assert_eq!(extract_live_left_context(&long_line).chars().count(), 64);
     }
 
     #[test]
@@ -1203,15 +1248,16 @@ mod tests {
         let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()))
             .with_use_left_context(true);
 
-        // Commit A -> left_context populated (when opt-in enabled)
+        // Commit A -> nothing accumulated internally in left_context
         type_ascii(&mut session, "nihongo");
         assert!(matches!(
             session.handle_key(KeyEvent::key(KeyCode::Enter)),
             ImeAction::Commit { ref text, .. } if text == "日本語"
         ));
-        assert_eq!(session.left_context(), "日本語");
+        assert_eq!(session.left_context(), "");
 
-        // External select-all + Delete (Ctrl+A, Delete) clears left_context and passes through
+        // External select-all + Delete (Ctrl+A, Delete) clears any transient context and passes through
+        session.set_live_left_context(Some("日本語"));
         assert_eq!(
             session.handle_key(KeyEvent::with_modifiers(KeyCode::Char('a'), Modifiers::ctrl())),
             ImeAction::PassThrough
