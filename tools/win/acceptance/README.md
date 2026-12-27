@@ -304,9 +304,10 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-ImeInteractio
     -OutDir .\results\ime-interaction
 ```
 
-確認項目（13 チェック）: フック+MS-IME / フック+Tsuzuri TSF TIP / TSF のみ / MS-IME のみ（T-14）、
-変換中・確定後の Backspace をフックと TSF で（T-15）、フォーカス移動で前の欄の未確定文が次へ混入しないこと
-（T-16）、前のフォームの確定文が次の欄で反復しないこと（T-17）。結果は `docs/TESTS.md` 4.1.8。
+確認項目（25 チェック）: フック+MS-IME / フック+Tsuzuri TSF TIP / TSF のみ / MS-IME のみ（T-14）、
+変換中・確定後の Backspace をフックと TSF で（T-15）、フォーカス移動・マウスクリック・構成中の Left/Delete/Ctrl+A で
+前の未確定文が次へ混入しないこと（T-16）、外部削除（Ctrl+A+Delete）や前のフォームの確定文が次の欄で
+反復しないこと（T-17）。結果は `docs/TESTS.md` 4.1.8。
 
 注意（テスト環境）:
 - ランナーの MS-IME は英数モードで起動するため、T-14 の MS-IME ケースは編集コントロールへ `VK_CONVERT`
@@ -316,3 +317,8 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-ImeInteractio
 - TSF ケースは子プロセスのメモ帳が TIP を継承するよう、フック段より先に実行する。
 - T-16 の B は固定辞書に無い「あした」ではなく `nihongo`+Enter→日本語 で確認する。TSF では A に未確定の
   ひらがなが残る（B への混入が無いことを合否とする）。
+- マウスクリックは `SetCursorPos` + `mouse_event` の実マウス入力。TSF は 2 つのメモ帳を横並びにして B をクリックする。
+- WinForms テストエディタは Ctrl+A の SelectAll を標準で処理しないため、KeyDown で SelectAll を実装している
+  （フックが Ctrl+A を素通しした時だけ発火）。
+- TSF の構成中テキストは WM_GETTEXT では空に見える（ITfComposition は文書テキストとして取得できない）。
+  合否は最終テキストが `日本語` のみであることで判定する。

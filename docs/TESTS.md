@@ -14,9 +14,9 @@
 > **T-12（自動アップデート）は 11 項目中 PASS 11 / FAIL 0 / SKIP 0**（2026-12-27、run 52138398065、commit ea897e8）。ロック中 TSF DLL のロールバック・ハッシュ検証修正（`afea0e5`）で T-12-06/09/11 が PASS（4.1.7）。
 > **T-10（タスクトレイ常駐・設定画面）は 17 項目中 PASS 17 / FAIL 0 / SKIP 0**（2026-12-25、run 51826852265、commit 5e0016d）、詳細は 4.1.5。
 > **T-11（実モデル: llama.cpp b13712 + 最終 GGUF）は 16 項目中 PASS 16 / FAIL 0 / SKIP 0**（2026-12-27、run 52138398065、commit ea897e8）、詳細は 4.1.6。
-> **T-14〜T-17（IME 競合・Backspace・フォーカス・二重入力）は 13 項目中 PASS 13 / FAIL 0 / SKIP 0**（2026-12-27、run 52137299523、commit 11a0931）、詳細は 4.1.8。
+> **T-14〜T-17（IME 競合・Backspace・フォーカス・二重入力）は 25 項目中 PASS 25 / FAIL 0 / SKIP 0**（2026-12-27、run 52142223602、commit 098a2c2。マウスクリック・外部削除・構成中の編集キーの 12 ケースを追加）、詳細は 4.1.8。
 > **T-18（連続文の非復唱・実モデル）は 2 項目中 PASS 2 / FAIL 0 / SKIP 0**（2026-12-27、run 52138398065、commit ea897e8）。フック・TSF とも文A→文B の連続確定で A の復唱なし、詳細は 4.1.9。
-> **回帰（T-01〜T-13 / TSF-01〜20）**: 2026-12-27 の run 52135900170（commit ede6e0b、実装 `adeae64`・`b18d6ec` を含む）で T-01〜T-08・T-13 は 71 項目中 PASS 70 / FAIL 0 / SKIP 1（VSCode なし）。TSF は run 52137299523（commit 11a0931）で 20/20 PASS。T-04 は Backspace の新仕様（変換中は読みから 1 かな削除）に合わせて期待値を更新した。T-10 は run 52099036383（実装 commit afea0e5）で 17/17 PASS。
+> **回帰（T-01〜T-13 / TSF-01〜20）**: 2026-12-27 の run 52139762445（commit 324c9fa、実装 `adeae64`・`b18d6ec` を含む）で T-01〜T-08・T-13 は 71 項目中 PASS 70 / FAIL 0 / SKIP 1（VSCode なし）。TSF は run 52142223602（commit 098a2c2）で 20/20 PASS、T-12 も 11/11 PASS。T-04 は Backspace の新仕様（変換中は読みから 1 かな削除）に合わせて期待値を更新した。T-10 は run 52099036383（実装 commit afea0e5）で 17/17 PASS。
 
 ---
 
@@ -54,7 +54,7 @@ session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput
 | T-11 | **実モデル E2E**（llama.cpp + 最終 GGUF） | 検証エディタ／メモ帳 | 可（opt-in） | 固定版の llama-server.exe と最終 GGUF を SHA-256 検証して取得し、サイドカー有効の tsuzuri-win で実モデル変換（nihongo→日本語、ashita→明日）・/metrics 増加・TSF 経由の実モデル変換が成立する。同梱インストーラ経由（T-11I）も別途検証 |
 | T-12 | **自動アップデート E2E** | インストール済みアプリ／TSF | 可（必須ゲート） | 旧→新の自己更新（署名・SHA-256 検証）、設定・学習辞書の保持、更新後の TSF 変換、ロールバック drill、auto_apply の挙動が成立する |
 | T-13 | **JIS キーボード配列の記号入力** | 検証エディタ／メモ帳（TSF） | 可 | US 配列のベースライン（`@` `_`）に加え、KBD106.DLL の JIS 配列で `_ @ [ ] : ; - ^ \` が `_@「」:;ー^\` と崩れずに確定し、JIS でもローマ字変換ができる |
-| T-14〜T-17 | **IME 競合・Backspace・フォーカス・二重入力** | 検証エディタ／メモ帳（TSF） | 可（opt-in） | MS-IME と Tsuzuri TIP / 低レベルフックの競合で二重入力がない、変換中/確定後の Backspace の区別、フォーカス変更で未確定が混入しない、前のフォームの文が反復しない |
+| T-14〜T-17 | **IME 競合・Backspace・フォーカス・二重入力** | 検証エディタ／メモ帳（TSF） | 可（opt-in） | MS-IME と Tsuzuri TIP / 低レベルフックの競合で二重入力がない、変換中/確定後の Backspace の区別、フォーカス変更・マウスクリック・外部削除（Ctrl+A+Delete）で前の文が混入しない、構成中の Left/Delete/Ctrl+A で未確定を破棄して素通し、前のフォームの文が反復しない |
 | T-18 | **連続文の非復唱（実モデル）** | 検証エディタ／メモ帳（TSF） | 可（real-model opt-in） | 実モデル（zenz-v3.2-small-tsuzuri-typo）で同一入力欄・フォーカス移動なしに文A→文B を連続確定し、B に A の文が混入・復唱されない（A は全体で 1 回のみ）。フックと TSF の両方 |
 
 T-01〜T-06, T-08, T-09 は SPEC 5.1 / 3.3 の受け入れ確認。T-07 が本計画の追加項目（SPEC 5.3）。
@@ -476,6 +476,15 @@ Backspace 修正（`afea0e5`）後に実行し、2026-12-27 に 13/13 PASS（4.1
    `nihongo`+Enter → B は `日本語` のみ（前の文が反復・混入しない）。フックと TSF の両方。
    ユーザー報告「前の話の話の話…」の再現手順は、この A→B の連続入力（前の確定文が次の欄の変換に
    混入しないこと）として自動化する。修正前の実装で再現するかは実行時に確認する。
+5. **T-16 マウスクリック／入力欄移動**: A を確定（または未確定）→ マウスクリックで別の入力欄
+   （フックは 2 欄エディタの B、TSF は横並びにした 2 つのメモ帳の B）へ移動 → B で `nihongo`+Enter →
+   B は `日本語` のみ（A の文が混ざらない）。フックは構成中に同じ入力欄の別位置をクリックするケースも確認
+   （マウスフック `WH_MOUSE_LL` のリセット）。
+6. **T-16 構成中の移動／編集キー**: A で `ashita` を未確定のまま `Left` / `Delete` / `Ctrl+A` を押す →
+   未確定を破棄して素通し（フックは trace の `consumed=false`、TSF はインライン未確定が消える）→
+   続けて `nihongo`+Enter → `日本語` のみ（前の未確定が混ざらない）。
+7. **T-17 外部削除（全選択＋Delete）**: A で `nihongo`+Enter → `日本語` → `Ctrl+A` + `Delete` → 空 →
+   `nihongo`+Enter → `日本語` のみ（A の文が混ざらない）。フックと TSF の両方。
 
 ### 2.16 T-18 連続文の非復唱（実モデル）E2E の手順
 
@@ -894,7 +903,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - T-11I: 最終再実行で **25/25 PASS**（T-18-01/02 を含む。2026-12-27、run 52138398065、commit ea897e8。DLL ロック対策 + VC ランタイムの `Delete /REBOOTOK`）。ロックされた DLL は再起動時削除予約のためディスクに残る（許容）。
   同梱インストーラの v0.3.0 のみを検証（他バージョンのアップグレード経路は未実施）。30 字 p95 は参考値で目標 300ms 未達。
   テストは `real-model` ジョブ（opt-in）内で実行される。
-- T-14〜T-17: **13/13 PASS**（2026-12-27、run 52137299523、commit 11a0931、4.1.8）。実行は `run_ime_interaction=true`（opt-in）。
+- T-14〜T-17: **25/25 PASS**（2026-12-27、run 52142223602、commit 098a2c2、4.1.8）。実行は `run_ime_interaction=true`（opt-in）。
   テスト環境の注意（2.15）: ランナーの MS-IME は英数モードで起動するため `VK_CONVERT` でひらがなモードへ切替。フック段は
   PowerShell スレッドを en-US 配列へ一時切替して検証。TSF 段は TIP 継承のためフック段より先に実行。TSF のフォーカス移動では
   A に未確定のひらがなが残る（B への混入なし。T-16 は B への混入のみ判定）。固定辞書に「あした」が無いため T-16 の B は
@@ -908,9 +917,9 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 
 #### 4.1.8 T-14〜T-17 IME 競合・Backspace・フォーカス・二重入力 E2E の結果 — 2026-12-27
 
-- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/52137299523
-- 実行 commit: `11a0931`（実装 `adeae64`・`b18d6ec` を含む）
-- 結果: **13 項目中 PASS 13 / FAIL 0 / SKIP 0**
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/52142223602
+- 実行 commit: `098a2c2`（実装 `adeae64`・`b18d6ec` を含む）
+- 結果: **25 項目中 PASS 25 / FAIL 0 / SKIP 0**
 
 | ID | 合否 | 実測 |
 |---|---|---|
@@ -927,6 +936,18 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 | T-16-02 | PASS | TSF A 未確定(ashita)→B: A=[あした] B=[日本語] |
 | T-17-01 | PASS | フック A=日本語 / B=日本語（反復なし） |
 | T-17-02 | PASS | TSF A=日本語 / B=日本語（反復なし） |
+| T-16-03 | PASS | フック マウスクリック A→B（確定後）: A=日本語 B=日本語 bFocused=True |
+| T-16-04 | PASS | フック 構成中に同じ入力欄をクリック: A=日本語（あしたが混ざらない） |
+| T-16-05 | PASS | フック 構成中に Left: A=日本語、trace consumed=false |
+| T-16-06 | PASS | フック 構成中に Delete: A=日本語、trace consumed=false |
+| T-16-07 | PASS | フック 構成中に Ctrl+A: A=日本語、trace consumed=false |
+| T-16-08 | PASS | TSF マウスクリック A→B（確定後）: A=日本語 B=日本語 fgB=True |
+| T-16-09 | PASS | TSF 構成中にマウスクリックで B へ: A=あした B=日本語 |
+| T-16-10 | PASS | TSF 構成中に Left: 最終=日本語（afterLeft=空） |
+| T-16-11 | PASS | TSF 構成中に Delete: 最終=日本語（afterDelete=空） |
+| T-16-12 | PASS | TSF 構成中に Ctrl+A: 最終=日本語（afterCtrlA=空） |
+| T-17-03 | PASS | フック 外部削除: before=日本語 selAfterCtrlA=3 cleared=[] selAfterDelete=0 after=日本語 |
+| T-17-04 | PASS | TSF 外部削除: before=日本語 cleared=[] after=日本語 |
 
 補足:
 - テスト環境の注意は 2.15 を参照。MS-IME は `VK_CONVERT` でひらがなモードへ、フック段は en-US 配列へ一時切替。
@@ -937,6 +958,13 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   Tsuzuri TSF TIP に処理されていた、T-16 の期待値誤り）。テストを修正（`ef15dfa` / `fed8d40`）して 13/13 PASS。
 - 言語プロファイル切替直後に新しいメモ帳を作ると前の TIP を継承して T-14-01 が空振りすることが一度あったため、
   切替後に 600ms 待つよう修正（`11a0931`）。
+- マウスクリックは `SetCursorPos` + `mouse_event` の実マウス入力。TSF は 2 つのメモ帳を横並びにして B をクリック。
+- WinForms テストエディタは Ctrl+A の SelectAll を標準で処理しないため、KeyDown で SelectAll を実装した
+  （フックが Ctrl+A を素通しした時だけ発火。`selAfterCtrlA=3` で選択を確認）。
+- TSF の構成中テキストは WM_GETTEXT では空に見える（`ITfComposition` は文書テキストとして取得できない）ため、
+  before/after の空は参考値。合否は最終テキストが `日本語` のみであること（未確定が残れば混ざる）。
+- 追加 12 ケースの初回実行（run 52139762445、commit 324c9fa）は T-17-03 のみ FAIL（`selAfterCtrlA=0`、
+  テストエディタが Ctrl+A を処理していなかった）。テスト側を修正（`098a2c2`）して 25/25 PASS。
 
 #### 4.1.9 T-18 連続文の非復唱（実モデル）E2E の結果 — 2026-12-27
 
