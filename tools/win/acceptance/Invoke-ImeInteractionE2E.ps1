@@ -117,6 +117,20 @@ public class T14Native
     }
 
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT rect);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int X, int Y, int W, int H, bool repaint);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+    public static void ClickAt(int x, int y)
+    {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(60);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(50);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
     [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint tid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayoutW(string klid, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr ActivateKeyboardLayout(IntPtr hkl, uint flags);
@@ -298,6 +312,25 @@ function Clear-Notepad {
     [void](Focus-Window -Hwnd $Np.Hwnd); Pump 200
     Send-Tap -Vk 0x41 -Modifiers @(0x11); Pump 100
     Send-Tap -Vk 0x2E; Pump 150
+}
+function Click-Control {
+    param($Control)
+    $pt = $Control.PointToScreen((New-Object System.Drawing.Point([int]($Control.Width / 2), [int]($Control.Height / 2))))
+    [T14Native]::ClickAt($pt.X, $pt.Y)
+}
+function Click-NotepadEdit {
+    param($Np, [int]$OffsetX = 80, [int]$OffsetY = 80)
+    $edit = [T14Native]::GetEditHwnd($Np.Hwnd)
+    if ($edit -eq [IntPtr]::Zero) { $edit = $Np.Hwnd }
+    $rc = New-Object T14Native+RECT
+    [void][T14Native]::GetWindowRect($edit, [ref]$rc)
+    $x = $rc.Left + $OffsetX; $y = $rc.Top + $OffsetY
+    Diag ("mouse click notepad edit rect=($($rc.Left),$($rc.Top))-($($rc.Right),$($rc.Bottom)) click=($x,$y)")
+    [T14Native]::ClickAt($x, $y)
+}
+function Move-Window {
+    param([IntPtr]$Hwnd, [int]$X, [int]$Y, [int]$W, [int]$H)
+    [void][T14Native]::MoveWindow($Hwnd, $X, $Y, $W, $H, $true)
 }
 function Has-TsuzuriPopup {
     $wins = [T14Native]::VisibleWindows()
@@ -505,6 +538,102 @@ try {
             -Pass (($aTxt -ceq '日本語') -and ($bTxt -ceq '日本語')) `
             -Expected 'A=日本語 / B=日本語（反復なし）' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
     } catch { Add-Case -Id 'T-17-02' -Case 'TSF: 前のフォームの二重入力' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $npA; Close-Notepad -Np $npB; Pump 300 }
+
+    # T-16-08: TSF マウスクリックで別のメモ帳へ（A 確定後）
+    $npA = New-Notepad; $npB = New-Notepad
+    try {
+        Move-Window -Hwnd $npA.Hwnd -X 0 -Y 0 -W 500 -H 700
+        Move-Window -Hwnd $npB.Hwnd -X 510 -Y 0 -W 500 -H 700
+        Pump 250
+        [void](Focus-Window -Hwnd $npA.Hwnd); Pump 300
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $aTxt = [T14Native]::GetEditText($npA.Hwnd)
+        Click-NotepadEdit -Np $npB; Pump 500
+        $fgB = ([T14Native]::GetForegroundWindow() -eq $npB.Hwnd)
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $bTxt = [T14Native]::GetEditText($npB.Hwnd)
+        Add-Check -Id 'T-16-08' -Case 'TSF: マウスクリックで A→B のメモ帳へ移動（A 確定後）→ B に A が混ざらない（B: nihongo+Enter → 日本語）' `
+            -Pass (($aTxt -ceq '日本語') -and $fgB -and ($bTxt -ceq '日本語')) `
+            -Expected 'A=日本語 / B=日本語 / クリックで B が前景' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "] fgB=$fgB")
+    } catch { Add-Case -Id 'T-16-08' -Case 'TSF: マウスクリック移動（確定後）' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $npA; Close-Notepad -Np $npB; Pump 300 }
+
+    # T-16-09: TSF マウスクリックで別のメモ帳へ（A 未確定）
+    $npA = New-Notepad; $npB = New-Notepad
+    try {
+        Move-Window -Hwnd $npA.Hwnd -X 0 -Y 0 -W 500 -H 700
+        Move-Window -Hwnd $npB.Hwnd -X 510 -Y 0 -W 500 -H 700
+        Pump 250
+        [void](Focus-Window -Hwnd $npA.Hwnd); Pump 300
+        Send-Text 'ashita'; Pump 300
+        Click-NotepadEdit -Np $npB; Pump 500
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $bTxt = [T14Native]::GetEditText($npB.Hwnd)
+        $aTxt = [T14Native]::GetEditText($npA.Hwnd)
+        Add-Check -Id 'T-16-09' -Case 'TSF: 構成中（あした）にマウスクリックで B のメモ帳へ移動 → B に A が混ざらない（B: nihongo+Enter → 日本語）' `
+            -Pass (($bTxt -ceq '日本語') -and ($bTxt -notmatch 'あした')) `
+            -Expected 'B=日本語（A の あした が混入しない）' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
+    } catch { Add-Case -Id 'T-16-09' -Case 'TSF: マウスクリック移動（構成中）' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $npA; Close-Notepad -Np $npB; Pump 300 }
+
+    # T-16-10: TSF 構成中に Left
+    $np = New-Notepad
+    try {
+        Clear-Notepad -Np $np
+        Send-Text 'ashita'; Pump 300
+        $beforeKey = [T14Native]::GetEditText($np.Hwnd)
+        Send-Tap -Vk 0x25; Pump 300
+        $afterKey = [T14Native]::GetEditText($np.Hwnd)
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $txt = [T14Native]::GetEditText($np.Hwnd)
+        Add-Check -Id 'T-16-10' -Case 'TSF: 構成中（あした）に Left → 未確定を破棄して素通し、その後 nihongo+Enter → 日本語のみ' `
+            -Pass (($afterKey -eq '') -and ($txt -ceq '日本語')) `
+            -Expected 'Left 直後=空 / 最終=日本語' -Actual ("before=[" + $beforeKey + "] afterLeft=[" + $afterKey + "] final=[" + $txt + "]")
+    } catch { Add-Case -Id 'T-16-10' -Case 'TSF: 構成中 Left' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
+
+    # T-16-11: TSF 構成中に Delete
+    $np = New-Notepad
+    try {
+        Clear-Notepad -Np $np
+        Send-Text 'ashita'; Pump 300
+        $beforeKey = [T14Native]::GetEditText($np.Hwnd)
+        Send-Tap -Vk 0x2E; Pump 300
+        $afterKey = [T14Native]::GetEditText($np.Hwnd)
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $txt = [T14Native]::GetEditText($np.Hwnd)
+        Add-Check -Id 'T-16-11' -Case 'TSF: 構成中（あした）に Delete → 未確定を破棄して素通し、その後 nihongo+Enter → 日本語のみ' `
+            -Pass (($afterKey -eq '') -and ($txt -ceq '日本語')) `
+            -Expected 'Delete 直後=空 / 最終=日本語' -Actual ("before=[" + $beforeKey + "] afterDelete=[" + $afterKey + "] final=[" + $txt + "]")
+    } catch { Add-Case -Id 'T-16-11' -Case 'TSF: 構成中 Delete' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
+
+    # T-16-12: TSF 構成中に Ctrl+A
+    $np = New-Notepad
+    try {
+        Clear-Notepad -Np $np
+        Send-Text 'ashita'; Pump 300
+        $beforeKey = [T14Native]::GetEditText($np.Hwnd)
+        Send-Tap -Vk 0x41 -Modifiers @(0x11); Pump 300
+        $afterKey = [T14Native]::GetEditText($np.Hwnd)
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $txt = [T14Native]::GetEditText($np.Hwnd)
+        Add-Check -Id 'T-16-12' -Case 'TSF: 構成中（あした）に Ctrl+A → 未確定を破棄して素通し、その後 nihongo+Enter → 日本語のみ' `
+            -Pass (($afterKey -eq '') -and ($txt -ceq '日本語')) `
+            -Expected 'Ctrl+A 直後=空 / 最終=日本語' -Actual ("before=[" + $beforeKey + "] afterCtrlA=[" + $afterKey + "] final=[" + $txt + "]")
+    } catch { Add-Case -Id 'T-16-12' -Case 'TSF: 構成中 Ctrl+A' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
+
+    # T-17-04: TSF 外部削除（Ctrl+A + Delete）
+    $np = New-Notepad
+    try {
+        Clear-Notepad -Np $np
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $before = [T14Native]::GetEditText($np.Hwnd)
+        Send-Tap -Vk 0x41 -Modifiers @(0x11); Pump 120
+        Send-Tap -Vk 0x2E; Pump 200
+        $cleared = [T14Native]::GetEditText($np.Hwnd)
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $after = [T14Native]::GetEditText($np.Hwnd)
+        Add-Check -Id 'T-17-04' -Case 'TSF: 外部削除（Ctrl+A+Delete）後に入力 → 日本語のみ（A の文が混ざらない）' `
+            -Pass (($before -ceq '日本語') -and ($cleared -eq '') -and ($after -ceq '日本語')) `
+            -Expected 'before=日本語 / 削除後=空 / 再入力後=日本語' -Actual ("before=[" + $before + "] cleared=[" + $cleared + "] after=[" + $after + "]")
+    } catch { Add-Case -Id 'T-17-04' -Case 'TSF: 外部削除' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
     # =========================================================================
     # T-15 / T-16 / T-17: 低レベルフック（2 欄エディタ）
     # =========================================================================
@@ -597,6 +726,92 @@ try {
             -Pass (($aTxt -ceq '日本語') -and ($bTxt -ceq '日本語')) `
             -Expected 'A=日本語 / B=日本語（反復なし）' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
     } catch { Add-Case -Id 'T-17-01' -Case 'フック: 前のフォームの二重入力' -Status 'FAIL' -Detail ($_.Exception.Message) }
+
+    # T-16-03: フック: マウスクリックで別の入力欄へ（A 確定後）
+    try {
+        $a.Clear(); $b.Clear(); [void](Focus-Window -Hwnd $form.Handle); [void]$a.Focus(); Pump 100
+        Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
+        $aTxt = $a.Text
+        Click-Control -Control $b; Pump 300
+        $bFocused = $b.Focused
+        Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
+        $bTxt = $b.Text
+        Add-Check -Id 'T-16-03' -Case 'フック: マウスクリックで A→B の入力欄へ移動（A 確定後）→ B に A が混ざらない（B: nihongo+Enter → 日本語）' `
+            -Pass (($aTxt -ceq '日本語') -and $bFocused -and ($bTxt -ceq '日本語')) `
+            -Expected 'A=日本語 / B=日本語 / クリックで B にフォーカス' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "] bFocused=$bFocused")
+    } catch { Add-Case -Id 'T-16-03' -Case 'フック: マウスクリック移動' -Status 'FAIL' -Detail ($_.Exception.Message) }
+
+    # T-16-04: フック: 構成中に同じ入力欄をマウスクリック
+    try {
+        $a.Clear(); $b.Clear(); [void](Focus-Window -Hwnd $form.Handle); [void]$a.Focus(); Pump 100
+        Send-Text 'ashita'; Pump 250        # 未確定（フックは内部状態のみ保持し、インライン表示しない）
+        $pt = $a.PointToScreen((New-Object System.Drawing.Point(40, 30)))
+        [T14Native]::ClickAt($pt.X, $pt.Y); Pump 300
+        Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
+        $aTxt = $a.Text
+        Add-Check -Id 'T-16-04' -Case 'フック: 構成中（ashita）に同じ入力欄をマウスクリック → 未確定を破棄して素通し、その後 nihongo+Enter → 日本語のみ' `
+            -Pass ($aTxt -ceq '日本語') -Expected 'A=日本語（あしたが混ざらない）' -Actual ("A=[" + $aTxt + "]")
+    } catch { Add-Case -Id 'T-16-04' -Case 'フック: 構成中マウスクリック' -Status 'FAIL' -Detail ($_.Exception.Message) }
+
+    # T-16-05: フック: 構成中に Left → 未確定を破棄して素通し
+    try {
+        $a.Clear(); $b.Clear(); [void]$a.Focus(); Pump 100
+        Send-Text 'ashita'; Pump 250
+        Send-Tap -Vk 0x25; Pump 250
+        $keys = @(Get-TraceKeys -TracePath $script:TracePath)
+        $left = $keys | Where-Object { $_.vk -eq 0x25 } | Select-Object -Last 1
+        $leftPass = if ($left) { -not [bool]$left.consumed } else { $false }
+        Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
+        $aTxt = $a.Text
+        Add-Check -Id 'T-16-05' -Case 'フック: 構成中（ashita）に Left → 未確定を破棄して素通し（trace consumed=false）、その後 nihongo+Enter → 日本語のみ' `
+            -Pass (($aTxt -ceq '日本語') -and $leftPass) `
+            -Expected 'A=日本語 / Left の consumed=false' -Actual ("A=[" + $aTxt + "] leftPass=$leftPass")
+    } catch { Add-Case -Id 'T-16-05' -Case 'フック: 構成中 Left' -Status 'FAIL' -Detail ($_.Exception.Message) }
+
+    # T-16-06: フック: 構成中に Delete → 未確定を破棄して素通し
+    try {
+        $a.Clear(); $b.Clear(); [void]$a.Focus(); Pump 100
+        Send-Text 'ashita'; Pump 250
+        Send-Tap -Vk 0x2E; Pump 250
+        $keys = @(Get-TraceKeys -TracePath $script:TracePath)
+        $del = $keys | Where-Object { $_.vk -eq 0x2E } | Select-Object -Last 1
+        $delPass = if ($del) { -not [bool]$del.consumed } else { $false }
+        Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
+        $aTxt = $a.Text
+        Add-Check -Id 'T-16-06' -Case 'フック: 構成中（ashita）に Delete → 未確定を破棄して素通し（trace consumed=false）、その後 nihongo+Enter → 日本語のみ' `
+            -Pass (($aTxt -ceq '日本語') -and $delPass) `
+            -Expected 'A=日本語 / Delete の consumed=false' -Actual ("A=[" + $aTxt + "] delPass=$delPass")
+    } catch { Add-Case -Id 'T-16-06' -Case 'フック: 構成中 Delete' -Status 'FAIL' -Detail ($_.Exception.Message) }
+
+    # T-16-07: フック: 構成中に Ctrl+A → 未確定を破棄して素通し
+    try {
+        $a.Clear(); $b.Clear(); [void]$a.Focus(); Pump 100
+        Send-Text 'ashita'; Pump 250
+        Send-Tap -Vk 0x41 -Modifiers @(0x11); Pump 250
+        $keys = @(Get-TraceKeys -TracePath $script:TracePath)
+        $ca = $keys | Where-Object { $_.vk -eq 0x41 } | Select-Object -Last 1
+        $caPass = if ($ca) { -not [bool]$ca.consumed } else { $false }
+        Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
+        $aTxt = $a.Text
+        Add-Check -Id 'T-16-07' -Case 'フック: 構成中（ashita）に Ctrl+A → 未確定を破棄して素通し（trace consumed=false）、その後 nihongo+Enter → 日本語のみ' `
+            -Pass (($aTxt -ceq '日本語') -and $caPass) `
+            -Expected 'A=日本語 / Ctrl+A の consumed=false' -Actual ("A=[" + $aTxt + "] ctrlAPass=$caPass")
+    } catch { Add-Case -Id 'T-16-07' -Case 'フック: 構成中 Ctrl+A' -Status 'FAIL' -Detail ($_.Exception.Message) }
+
+    # T-17-03: フック: 外部削除（Ctrl+A + Delete）
+    try {
+        $a.Clear(); [void]$a.Focus(); Pump 100
+        Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
+        $before = $a.Text
+        Send-Tap -Vk 0x41 -Modifiers @(0x11); Pump 120
+        Send-Tap -Vk 0x2E; Pump 200
+        $cleared = $a.Text
+        Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
+        $after = $a.Text
+        Add-Check -Id 'T-17-03' -Case 'フック: 外部削除（Ctrl+A+Delete）後に入力 → 日本語のみ（A の文が混ざらない）' `
+            -Pass (($before -ceq '日本語') -and ($cleared -eq '') -and ($after -ceq '日本語')) `
+            -Expected 'before=日本語 / 削除後=空 / 再入力後=日本語' -Actual ("before=[" + $before + "] cleared=[" + $cleared + "] after=[" + $after + "]")
+    } catch { Add-Case -Id 'T-17-03' -Case 'フック: 外部削除' -Status 'FAIL' -Detail ($_.Exception.Message) }
 
     try { $script:EditorForm.Close(); $script:EditorForm.Dispose() } catch { }
     $script:EditorForm = $null
