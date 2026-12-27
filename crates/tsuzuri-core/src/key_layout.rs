@@ -22,13 +22,23 @@ pub const VK_ESCAPE: u16 = 0x1B;
 pub const VK_CONVERT: u16 = 0x1C;
 pub const VK_NONCONVERT: u16 = 0x1D;
 pub const VK_SPACE: u16 = 0x20;
+pub const VK_PRIOR: u16 = 0x21; // PageUp
+pub const VK_NEXT: u16 = 0x22; // PageDown
+pub const VK_END: u16 = 0x23;
+pub const VK_HOME: u16 = 0x24;
 pub const VK_LEFT: u16 = 0x25;
 pub const VK_UP: u16 = 0x26;
 pub const VK_RIGHT: u16 = 0x27;
 pub const VK_DOWN: u16 = 0x28;
+pub const VK_DELETE: u16 = 0x2E;
+pub const VK_LWIN: u16 = 0x5B;
+pub const VK_RWIN: u16 = 0x5C;
 pub const VK_LSHIFT: u16 = 0xA0;
+pub const VK_RSHIFT: u16 = 0xA1;
 pub const VK_LCONTROL: u16 = 0xA2;
+pub const VK_RCONTROL: u16 = 0xA3;
 pub const VK_LMENU: u16 = 0xA4;
+pub const VK_RMENU: u16 = 0xA5;
 pub const VK_OEM_1: u16 = 0xBA; // JIS `:`/`*`, US `;`/`:`
 pub const VK_OEM_PLUS: u16 = 0xBB; // JIS `;`/`+`, US `=`/`+`
 pub const VK_OEM_COMMA: u16 = 0xBC;
@@ -101,6 +111,55 @@ pub fn build_key_state_for_tounicode(modifiers: Modifiers, caps_lock_on: bool) -
     state
 }
 
+/// Returns `true` if `vk` is a bare modifier key (Shift / Ctrl / Alt / Win) that should
+/// never trigger an edit/navigation reset on its own.
+#[inline]
+pub const fn is_bare_modifier_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        VK_SHIFT
+            | VK_CONTROL
+            | VK_MENU
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+    )
+}
+
+/// Returns `true` if `(vk, modifiers)` is an IME toggle hotkey (`半角/全角`, `Ctrl+Space`, `Alt+\``).
+#[inline]
+pub const fn is_ime_toggle_hotkey(vk: u16, modifiers: Modifiers) -> bool {
+    vk == VK_OEM_AUTO
+        || vk == VK_OEM_ENLW
+        || (vk == VK_SPACE && modifiers.ctrl && !modifiers.alt)
+        || (vk == VK_OEM_3 && modifiers.alt && !modifiers.ctrl)
+}
+
+/// Returns `true` if `(vk, modifiers)` represents an external editing, cursor navigation,
+/// or shortcut key (`Left`/`Right`/`Home`/`End`/`PageUp`/`PageDown`/`Delete`, or any
+/// non-toggle `Ctrl+...` / `Alt+...` shortcut such as `Ctrl+A`/`C`/`V`/`X`) that MUST
+/// discard any uncommitted composition & `left_context` and pass through to the host app.
+///
+/// Explicitly returns `false` for bare modifiers (`Shift`/`Ctrl`/`Alt`), IME toggles,
+/// `VK_PACKET`, and candidate-selection keys (`Tab`/`Up`/`Down`/`Space`/`Enter`/`Backspace`/`Esc`).
+pub const fn is_external_edit_or_navigation_key(vk: u16, modifiers: Modifiers) -> bool {
+    if vk == VK_PACKET || is_bare_modifier_vk(vk) || is_ime_toggle_hotkey(vk, modifiers) {
+        return false;
+    }
+    if matches!(
+        vk,
+        VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_DELETE
+    ) {
+        return true;
+    }
+    modifiers.ctrl || modifiers.alt
+}
+
 /// Translates a Win32 virtual key + scan code + modifier state into a [`KeyEvent`],
 /// delegating printable character resolution to `resolve_unicode` (wrapping Win32
 /// `ToUnicodeEx` at runtime and injectable in unit tests).
@@ -120,13 +179,7 @@ where
     }
 
     // 1. IME toggle hotkeys (layout-independent).
-    if vk == VK_OEM_AUTO || vk == VK_OEM_ENLW {
-        return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
-    }
-    if vk == VK_SPACE && modifiers.ctrl && !modifiers.alt {
-        return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
-    }
-    if vk == VK_OEM_3 && modifiers.alt && !modifiers.ctrl {
+    if is_ime_toggle_hotkey(vk, modifiers) {
         return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
     }
 
@@ -135,12 +188,17 @@ where
         VK_RETURN => Some(KeyCode::Enter),
         VK_SPACE => Some(KeyCode::Space),
         VK_BACK => Some(KeyCode::Backspace),
+        VK_DELETE => Some(KeyCode::Delete),
         VK_ESCAPE => Some(KeyCode::Escape),
         VK_TAB => Some(KeyCode::Tab),
         VK_UP => Some(KeyCode::Up),
         VK_DOWN => Some(KeyCode::Down),
         VK_LEFT => Some(KeyCode::Left),
         VK_RIGHT => Some(KeyCode::Right),
+        VK_HOME => Some(KeyCode::Home),
+        VK_END => Some(KeyCode::End),
+        VK_PRIOR => Some(KeyCode::PageUp),
+        VK_NEXT => Some(KeyCode::PageDown),
         VK_CONVERT => Some(KeyCode::Convert),
         VK_NONCONVERT => Some(KeyCode::NonConvert),
         _ => None,
@@ -314,5 +372,28 @@ mod tests {
         assert_eq!(ks[VK_SHIFT as usize], 0x80);
         assert_eq!(ks[VK_LSHIFT as usize], 0x80);
         assert_eq!(ks[VK_CAPITAL as usize], 0x01);
+
+        // External edit / navigation reset classification
+        assert!(is_external_edit_or_navigation_key(VK_DELETE, Modifiers::none()));
+        assert!(is_external_edit_or_navigation_key(VK_HOME, Modifiers::none()));
+        assert!(is_external_edit_or_navigation_key(VK_END, Modifiers::none()));
+        assert!(is_external_edit_or_navigation_key(VK_PRIOR, Modifiers::none()));
+        assert!(is_external_edit_or_navigation_key(VK_NEXT, Modifiers::none()));
+        assert!(is_external_edit_or_navigation_key(VK_LEFT, Modifiers::none()));
+        assert!(is_external_edit_or_navigation_key(VK_RIGHT, Modifiers::none()));
+        assert!(is_external_edit_or_navigation_key(0x41, Modifiers::ctrl())); // Ctrl+A
+        assert!(is_external_edit_or_navigation_key(0x43, Modifiers::ctrl())); // Ctrl+C
+        assert!(is_external_edit_or_navigation_key(0x56, Modifiers::ctrl())); // Ctrl+V
+        assert!(is_external_edit_or_navigation_key(0x58, Modifiers::ctrl())); // Ctrl+X
+
+        // Bare modifiers, IME toggles, candidate keys, and VK_PACKET MUST NOT trigger reset
+        assert!(!is_external_edit_or_navigation_key(VK_SHIFT, Modifiers::shift()));
+        assert!(!is_external_edit_or_navigation_key(VK_CONTROL, Modifiers::ctrl()));
+        assert!(!is_external_edit_or_navigation_key(VK_SPACE, Modifiers::ctrl()));
+        assert!(!is_external_edit_or_navigation_key(VK_TAB, Modifiers::none()));
+        assert!(!is_external_edit_or_navigation_key(VK_UP, Modifiers::none()));
+        assert!(!is_external_edit_or_navigation_key(VK_DOWN, Modifiers::none()));
+        assert!(!is_external_edit_or_navigation_key(VK_RETURN, Modifiers::shift()));
+        assert!(!is_external_edit_or_navigation_key(VK_PACKET, Modifiers::none()));
     }
 }

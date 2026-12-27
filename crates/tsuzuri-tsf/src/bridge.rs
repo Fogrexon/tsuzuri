@@ -152,8 +152,19 @@ impl TsfTipCore {
         if self.session.mode() == ImeMode::Direct {
             return false;
         }
-        if (event.modifiers.ctrl || event.modifiers.alt) && self.session.phase() == ImePhase::Empty
-        {
+        if event.modifiers.ctrl || event.modifiers.alt {
+            return false;
+        }
+        if matches!(
+            event.code,
+            KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Delete
+        ) {
             return false;
         }
         match self.session.phase() {
@@ -386,5 +397,30 @@ mod tests {
         }
 
         assert_eq!(*captured.lock().unwrap(), vec![String::new(), String::new()]);
+    }
+
+    #[test]
+    fn tsf_navigation_and_delete_discard_composition_and_do_not_eat_key() {
+        let session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        let mut tip = TsfTipCore::new(session);
+
+        // Compose "nihon"
+        for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            assert!(tip.will_eat_key(ev));
+            let _ = tip.process_key(ev).unwrap();
+        }
+        assert_eq!(tip.session().phase(), ImePhase::Composing);
+
+        // Delete / Left / Home while composing are NOT eaten, and process_key clears composition.
+        for vk in [0x2Eu16, 0x25, 0x24] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            assert!(!tip.will_eat_key(ev));
+        }
+        let del = translate_tsf_vk(0x2E, Modifiers::none()).unwrap();
+        let (eaten, ops) = tip.process_key(del).unwrap();
+        assert!(!eaten);
+        assert_eq!(ops, vec![TsfEditOp::ClearComposition]);
+        assert_eq!(tip.session().phase(), ImePhase::Empty);
     }
 }

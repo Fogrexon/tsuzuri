@@ -34,8 +34,8 @@ pub use converter::{
 };
 pub use frontend::{dispatch_key_event, FrontendError, InputFrontend, TextOutputSink};
 pub use key_layout::{
-    build_key_state_for_tounicode, translate_vk_with_resolver, ToUnicodeOutcome,
-    TOUNICODE_FLAG_NO_STATE_CHANGE,
+    build_key_state_for_tounicode, is_external_edit_or_navigation_key, translate_vk_with_resolver,
+    ToUnicodeOutcome, TOUNICODE_FLAG_NO_STATE_CHANGE,
 };
 pub use learning::{default_learning_dict_path, LearnedEntry, LearningDictionary};
 pub use romaji::{

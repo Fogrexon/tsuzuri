@@ -48,12 +48,17 @@ pub enum KeyCode {
     Enter,
     Space,
     Backspace,
+    Delete,
     Escape,
     Tab,
     Up,
     Down,
     Left,
     Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
     /// Dedicated Japanese 変換 (Convert) key.
     Convert,
     /// Dedicated Japanese 無変換 (NonConvert) key.
@@ -337,7 +342,21 @@ impl ImeSession {
             return ImeAction::PassThrough;
         }
 
-        if (event.modifiers.ctrl || event.modifiers.alt) && self.phase == ImePhase::Empty {
+        // External editing, cursor-navigation, and Ctrl/Alt shortcuts discard any
+        // active uncommitted composition AND `left_context`, then pass through to the app
+        // so stale text never survives field edits, Ctrl+A/Delete, or cursor jumps.
+        let is_nav_or_edit_reset = matches!(
+            event.code,
+            KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Delete
+        ) || (event.modifiers.ctrl || event.modifiers.alt);
+        if is_nav_or_edit_reset {
+            self.reset_for_focus_change();
             return ImeAction::PassThrough;
         }
 
@@ -1177,5 +1196,61 @@ mod tests {
             *seen.lock().unwrap(),
             vec![String::new(), String::new(), String::new()]
         );
+    }
+
+    #[test]
+    fn navigation_delete_and_ctrl_shortcuts_discard_composition_and_pass_through() {
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()))
+            .with_use_left_context(true);
+
+        // Commit A -> left_context populated (when opt-in enabled)
+        type_ascii(&mut session, "nihongo");
+        assert!(matches!(
+            session.handle_key(KeyEvent::key(KeyCode::Enter)),
+            ImeAction::Commit { ref text, .. } if text == "日本語"
+        ));
+        assert_eq!(session.left_context(), "日本語");
+
+        // External select-all + Delete (Ctrl+A, Delete) clears left_context and passes through
+        assert_eq!(
+            session.handle_key(KeyEvent::with_modifiers(KeyCode::Char('a'), Modifiers::ctrl())),
+            ImeAction::PassThrough
+        );
+        assert_eq!(session.left_context(), "");
+        assert_eq!(
+            session.handle_key(KeyEvent::key(KeyCode::Delete)),
+            ImeAction::PassThrough
+        );
+
+        // While Composing, Left / Right / Home / End / PageUp / PageDown / Delete / Ctrl+A
+        // MUST discard uncommitted romaji & left_context and return PassThrough.
+        let reset_events = [
+            KeyEvent::key(KeyCode::Left),
+            KeyEvent::key(KeyCode::Right),
+            KeyEvent::key(KeyCode::Home),
+            KeyEvent::key(KeyCode::End),
+            KeyEvent::key(KeyCode::PageUp),
+            KeyEvent::key(KeyCode::PageDown),
+            KeyEvent::key(KeyCode::Delete),
+            KeyEvent::with_modifiers(KeyCode::Char('a'), Modifiers::ctrl()),
+            KeyEvent::with_modifiers(KeyCode::Char('c'), Modifiers::ctrl()),
+            KeyEvent::with_modifiers(KeyCode::Char('v'), Modifiers::ctrl()),
+            KeyEvent::with_modifiers(KeyCode::Char('x'), Modifiers::ctrl()),
+        ];
+        for ev in reset_events {
+            type_ascii(&mut session, "nihon");
+            assert_eq!(session.phase(), ImePhase::Composing);
+            assert_eq!(session.handle_key(ev), ImeAction::PassThrough);
+            assert_eq!(session.phase(), ImePhase::Empty);
+            assert_eq!(session.view().raw_romaji, "");
+            assert_eq!(session.left_context(), "");
+        }
+
+        // After discarding, typing B ("tsuduri" + Enter) produces ONLY "綴り" (no stale "nihon").
+        type_ascii(&mut session, "tsuduri");
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "綴り"),
+            other => panic!("expected Commit(綴り), got {other:?}"),
+        }
     }
 }

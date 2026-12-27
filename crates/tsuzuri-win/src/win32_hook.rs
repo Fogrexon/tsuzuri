@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, error, info, warn};
 use tsuzuri_core::{
-    dispatch_key_event, CompositionView, FrontendError, ImeMode, ImePhase, ImeSession,
-    InputFrontend, KeyCode, KeyEvent, Modifiers, SidecarState, TextOutputSink, UpdateConfig,
+    dispatch_key_event, is_external_edit_or_navigation_key, CompositionView, FrontendError,
+    ImeMode, ImePhase, ImeSession, InputFrontend, KeyCode, KeyEvent, Modifiers, SidecarState,
+    TextOutputSink, UpdateConfig,
 };
 use windows::core::GUID;
 use windows::Win32::System::Com::{
@@ -56,15 +57,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
     GetWindowThreadProcessId, SendMessageTimeoutW, SetWindowsHookExW, TranslateMessage,
     UnhookWindowsHookEx, GUITHREADINFO, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
-    SMTO_ABORTIFHUNG, SMTO_BLOCK, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
 use crate::candidate_ui::Win32CandidateWindow;
 use crate::hook_policy::{
-    evaluate_hook_event, evaluate_ime_conflict, is_self_sendinput_signature,
-    parse_input_method_override, FocusTarget, FocusTracker, ForegroundImeContext, HookOptions,
-    HookTraceRecorder, InputMethodOverrideKind, SendInputStats, LANGID_JAPANESE,
-    TSUZURI_SENDINPUT_SIGNATURE,
+    evaluate_hook_event, evaluate_ime_conflict, is_mouse_click_reset_message,
+    is_self_sendinput_signature, parse_input_method_override, FocusTarget, FocusTracker,
+    ForegroundImeContext, HookOptions, HookTraceRecorder, InputMethodOverrideKind, SendInputStats,
+    LANGID_JAPANESE, TSUZURI_SENDINPUT_SIGNATURE,
 };
 use crate::key_layout::{
     build_key_state_for_tounicode, translate_vk_with_resolver, ToUnicodeOutcome,
@@ -648,6 +649,38 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 }
 
                 let modifiers = current_modifiers();
+
+                // External editing / cursor navigation / Ctrl+A,C,V,X shortcuts MUST clear
+                // any uncommitted composition + left_context and pass straight through.
+                if is_external_edit_or_navigation_key(kb.vkCode as u16, modifiers) {
+                    let session = &mut *rt.session;
+                    if session.reset_for_focus_change() {
+                        debug!(
+                            vk = kb.vkCode,
+                            "external edit/navigation key discarded uncommitted composition"
+                        );
+                    }
+                    let _ = rt.sink.clear_composition();
+                    if let Ok(mut trace_guard) = rt.trace.try_borrow_mut() {
+                        if let Some(ref mut recorder) = *trace_guard {
+                            let (seq, run_keys) = recorder.begin_received_key();
+                            let _ = recorder.finish_received_key(
+                                seq,
+                                run_keys,
+                                kb.vkCode,
+                                kb.scanCode,
+                                kb.flags,
+                                extra_info,
+                                is_injected,
+                                decision,
+                                false,
+                                false,
+                            );
+                        }
+                    }
+                    return false;
+                }
+
                 let Some(event) = translate_vk(kb.vkCode as u16, kb.scanCode, modifiers) else {
                     return false;
                 };
@@ -701,6 +734,33 @@ unsafe extern "system" fn low_level_keyboard_proc(
     CallNextHookEx(null_mut(), n_code, w_param, l_param)
 }
 
+/// Lightweight `WH_MOUSE_LL` callback that discards uncommitted composition and
+/// `left_context` whenever the user clicks a mouse button (crucial for Chromium /
+/// Edge / Electron where clicking between different DOM `<input>` fields does not
+/// change `GetForegroundWindow()` or `GetGUIThreadInfo().hwndFocus`).
+///
+/// Always passes the click straight through via `CallNextHookEx`.
+unsafe extern "system" fn low_level_mouse_proc(
+    n_code: i32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    if n_code >= 0 && is_mouse_click_reset_message(w_param as u32) {
+        HOOK_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(rt) = guard.as_mut() {
+                    let session = &mut *rt.session;
+                    if session.reset_for_focus_change() {
+                        debug!("mouse click discarded uncommitted composition and left_context");
+                    }
+                    let _ = rt.sink.clear_composition();
+                }
+            }
+        });
+    }
+    CallNextHookEx(null_mut(), n_code, w_param, l_param)
+}
+
 /// Low-level Windows keyboard hook frontend.
 pub struct Win32HookFrontend {
     options: HookOptions,
@@ -745,13 +805,21 @@ impl Default for Win32HookFrontend {
     }
 }
 
-struct HookGuard(HHOOK);
+struct HookGuard {
+    kbd_hook: HHOOK,
+    mouse_hook: HHOOK,
+}
 
 impl Drop for HookGuard {
     fn drop(&mut self) {
-        if !self.0.is_null() {
+        if !self.mouse_hook.is_null() {
             unsafe {
-                UnhookWindowsHookEx(self.0);
+                UnhookWindowsHookEx(self.mouse_hook);
+            }
+        }
+        if !self.kbd_hook.is_null() {
+            unsafe {
+                UnhookWindowsHookEx(self.kbd_hook);
             }
         }
         HOOK_STATE.with(|cell| {
@@ -834,7 +902,16 @@ impl InputFrontend for Win32HookFrontend {
             ));
         }
 
-        let _guard = HookGuard(hook);
+        let mouse_hook =
+            unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), hmod, 0) };
+        if mouse_hook.is_null() {
+            warn!("SetWindowsHookExW(WH_MOUSE_LL) returned NULL; continuing without mouse-click reset");
+        }
+
+        let _guard = HookGuard {
+            kbd_hook: hook,
+            mouse_hook,
+        };
         let save_path = resolve_settings_save_path(self.config_save_path.as_deref());
         let updater = if self.options.popup_ui_enabled {
             Some(Win32UpdateService::new(

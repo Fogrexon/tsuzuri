@@ -173,6 +173,23 @@ impl FocusTracker {
     }
 }
 
+/// Win32 mouse messages observed by `WH_MOUSE_LL` that indicate the user clicked
+/// (potentially moving the caret or switching DOM input fields inside the same
+/// Chromium/Electron HWND where `GetForegroundWindow`/`hwndFocus` do not change).
+pub const WM_LBUTTONDOWN_MSG: u32 = 0x0201;
+pub const WM_RBUTTONDOWN_MSG: u32 = 0x0204;
+pub const WM_MBUTTONDOWN_MSG: u32 = 0x0207;
+
+/// Returns `true` when a `WH_MOUSE_LL` message represents a mouse button click that
+/// should discard any uncommitted composition & `left_context` (without swallowing the click).
+#[inline]
+pub const fn is_mouse_click_reset_message(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_LBUTTONDOWN_MSG | WM_RBUTTONDOWN_MSG | WM_MBUTTONDOWN_MSG
+    )
+}
+
 /// Fast-path check used at the very entry of `low_level_keyboard_proc` BEFORE
 /// borrowing `HOOK_STATE`, preventing synchronous `SendInput` re-entrancy from
 /// touching `RefCell`.
@@ -866,5 +883,15 @@ mod tests {
         // Switching to a different top-level window triggers reset.
         assert!(tracker.observe(other_window));
         assert!(!tracker.observe(other_window));
+    }
+
+    #[test]
+    fn mouse_click_reset_policy_matches_button_downs_and_ignores_moves() {
+        assert!(is_mouse_click_reset_message(WM_LBUTTONDOWN_MSG));
+        assert!(is_mouse_click_reset_message(WM_RBUTTONDOWN_MSG));
+        assert!(is_mouse_click_reset_message(WM_MBUTTONDOWN_MSG));
+        assert!(!is_mouse_click_reset_message(0x0200)); // WM_MOUSEMOVE
+        assert!(!is_mouse_click_reset_message(0x0202)); // WM_LBUTTONUP
+        assert!(!is_mouse_click_reset_message(0x020A)); // WM_MOUSEWHEEL
     }
 }

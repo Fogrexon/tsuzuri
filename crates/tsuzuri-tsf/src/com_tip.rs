@@ -54,7 +54,9 @@ use windows::Win32::UI::TextServices::{
     TF_DISPLAYATTRIBUTE, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_LS_DOT, TF_LS_SOLID,
 };
 
-use tsuzuri_core::{KeyEvent, Modifiers, TOUNICODE_FLAG_NO_STATE_CHANGE};
+use tsuzuri_core::{
+    is_external_edit_or_navigation_key, KeyEvent, Modifiers, TOUNICODE_FLAG_NO_STATE_CHANGE,
+};
 
 use crate::bridge::{
     build_tsf_key_state, translate_tsf_vk_with_resolver, TsfEditOp, TsfTipCore,
@@ -742,6 +744,36 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
         if let Some(context) = pic {
             self.handle_context_switch_if_needed(context);
         }
+
+        // External edit / navigation / Ctrl+A,C,V,X shortcuts MUST clear any active
+        // composition + left_context BEFORE passing through to the host application.
+        let vk = wparam.0 as u16;
+        let mods = current_modifiers();
+        if is_external_edit_or_navigation_key(vk, mods) {
+            let pending_clear = {
+                if let Ok(mut guard) = self.state.try_borrow_mut() {
+                    if let Some(active) = guard.as_mut() {
+                        if let Some(ref popup) = active.popup {
+                            popup.hide();
+                        }
+                        active.core.on_focus_lost();
+                        let ctx = pic
+                            .cloned()
+                            .or_else(|| active.active_context.clone());
+                        ctx.map(|c| (c, active.client_id, std::rc::Rc::clone(&active.composition)))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((ctx, client_id, comp_slot)) = pending_clear {
+                self.clear_composition_on_context(&ctx, client_id, comp_slot);
+            }
+            return Ok(BOOL(0));
+        }
+
         let guard = self.state.borrow();
         let Some(active) = guard.as_ref() else {
             return Ok(BOOL(0));
@@ -863,7 +895,7 @@ impl ITfCompositionSink_Impl for TsuzuriTextService_Impl {
         if let Ok(mut guard) = self.state.try_borrow_mut() {
             if let Some(active) = guard.as_mut() {
                 *active.composition.borrow_mut() = None;
-                active.core.on_composition_terminated();
+                active.core.on_focus_lost();
                 if let Some(ref popup) = active.popup {
                     popup.hide();
                 }

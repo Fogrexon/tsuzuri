@@ -48,8 +48,14 @@ pub fn dispatch_key_event(
     sink: &mut dyn TextOutputSink,
     event: KeyEvent,
 ) -> Result<bool, FrontendError> {
+    let was_non_empty = session.phase() != ImePhase::Empty;
     match session.handle_key(event) {
-        ImeAction::PassThrough => Ok(false),
+        ImeAction::PassThrough => {
+            if was_non_empty && session.phase() == ImePhase::Empty {
+                sink.clear_composition()?;
+            }
+            Ok(false)
+        }
         ImeAction::Updated(view) => {
             if view.phase == ImePhase::Empty {
                 sink.clear_composition()?;
@@ -121,5 +127,11 @@ mod tests {
         assert!(dispatch_key_event(&mut session, &mut sink, KeyEvent::key(KeyCode::Enter)).unwrap());
         assert_eq!(sink.committed, vec!["日本語"]);
         assert_eq!(sink.clears, 1);
+
+        // Navigation/Delete during Composing clears sink composition AND returns false (PassThrough)
+        assert!(dispatch_key_event(&mut session, &mut sink, KeyEvent::char('a')).unwrap());
+        assert!(!dispatch_key_event(&mut session, &mut sink, KeyEvent::key(KeyCode::Delete)).unwrap());
+        assert_eq!(sink.clears, 2);
+        assert_eq!(session.phase(), ImePhase::Empty);
     }
 }
