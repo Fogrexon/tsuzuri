@@ -22,29 +22,49 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tracing::{debug, error, info, warn};
 use tsuzuri_core::{
     dispatch_key_event, CompositionView, FrontendError, ImeMode, ImePhase, ImeSession,
     InputFrontend, KeyCode, KeyEvent, Modifiers, SidecarState, TextOutputSink, UpdateConfig,
 };
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::core::GUID;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::TextServices::{
+    CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, ITfInputProcessorProfileMgr,
+    TF_INPUTPROCESSORPROFILE, TF_PROFILETYPE_INPUTPROCESSOR,
+};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{
+    MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
+};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+};
+use windows_sys::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, SendInput, ToUnicodeEx,
     HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
     MAPVK_VK_TO_VSC, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
+    GetWindowThreadProcessId, SendMessageTimeoutW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, GUITHREADINFO, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
 use crate::candidate_ui::Win32CandidateWindow;
 use crate::hook_policy::{
-    evaluate_hook_event, is_self_sendinput_signature, HookOptions, HookTraceRecorder,
-    SendInputStats, TSUZURI_SENDINPUT_SIGNATURE,
+    evaluate_hook_event, evaluate_ime_conflict, is_self_sendinput_signature,
+    parse_input_method_override, FocusTarget, FocusTracker, ForegroundImeContext, HookOptions,
+    HookTraceRecorder, InputMethodOverrideKind, SendInputStats, LANGID_JAPANESE,
+    TSUZURI_SENDINPUT_SIGNATURE,
 };
 use crate::key_layout::{
     build_key_state_for_tounicode, translate_vk_with_resolver, ToUnicodeOutcome,
@@ -242,15 +262,259 @@ impl TextOutputSink for Win32SendInputSink {
     }
 }
 
+/// Must match `tsuzuri-tsf`'s `CLSID_TSUZURI_TIP` (`{7D3A6A21-4B8E-4E63-9C4D-1F2E8B5A7301}`).
+const CLSID_TSUZURI_TIP_WIN: GUID = GUID::from_values(
+    0x7D3A_6A21,
+    0x4B8E,
+    0x4E63,
+    [0x9C, 0x4D, 0x1F, 0x2E, 0x8B, 0x5A, 0x73, 0x01],
+);
+
+/// Must match `tsuzuri-tsf`'s `TSF_ACTIVE_SHM_NAME`.
+const TSF_ACTIVE_SHM_NAME: &str = "Local\\TsuzuriTsfActiveState";
+
+const WM_IME_CONTROL_MSG: u32 = 0x0283;
+const IMC_GETOPENSTATUS_CMD: usize = 0x0005;
+
+struct CachedOverride {
+    value: Option<(u16, InputMethodOverrideKind)>,
+    fetched_at: Instant,
+}
+
 struct HookRuntime {
     session: *mut ImeSession,
     sink: Win32SendInputSink,
     options: HookOptions,
     trace: SharedTrace,
+    focus_tracker: FocusTracker,
+    profile_mgr: Option<ITfInputProcessorProfileMgr>,
+    cached_override: Option<CachedOverride>,
 }
 
 thread_local! {
     static HOOK_STATE: RefCell<Option<HookRuntime>> = const { RefCell::new(None) };
+}
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn is_tsuzuri_tsf_shm_active(fg_pid: u32, fg_tid: u32, focus_tid: u32) -> bool {
+    if fg_pid == 0 {
+        return false;
+    }
+    let name_w = to_wide_null(TSF_ACTIVE_SHM_NAME);
+    unsafe {
+        let handle = OpenFileMappingW(FILE_MAP_READ, 0, name_w.as_ptr());
+        if handle.is_null() {
+            return false;
+        }
+        let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 8);
+        let active = if !view.Value.is_null() {
+            let ptr = view.Value as *const u32;
+            let pid = std::ptr::read_volatile(ptr);
+            let tid = std::ptr::read_volatile(ptr.add(1));
+            let _ = UnmapViewOfFile(view);
+            pid == fg_pid && (tid == fg_tid || (focus_tid != 0 && tid == focus_tid))
+        } else {
+            false
+        };
+        let _ = CloseHandle(handle);
+        active
+    }
+}
+
+fn read_hkcu_input_method_override() -> Option<(u16, InputMethodOverrideKind)> {
+    unsafe {
+        let subkey = to_wide_null("Control Panel\\International\\User Profile");
+        let mut hkey: HKEY = null_mut();
+        let status = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey);
+        if status != 0 {
+            return None;
+        }
+        let val_name = to_wide_null("InputMethodOverride");
+        let mut reg_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let q1 = RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            null_mut(),
+            &mut reg_type,
+            null_mut(),
+            &mut byte_len,
+        );
+        if q1 != 0 || reg_type != REG_SZ || byte_len < 2 {
+            let _ = RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u16; (byte_len as usize + 1) / 2];
+        let q2 = RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            null_mut(),
+            &mut reg_type,
+            buf.as_mut_ptr() as *mut u8,
+            &mut byte_len,
+        );
+        let _ = RegCloseKey(hkey);
+        if q2 != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let text = String::from_utf16_lossy(&buf[..end]);
+        parse_input_method_override(&text)
+    }
+}
+
+fn is_cjk_ime_lang(lang_id: u16) -> bool {
+    matches!(lang_id, LANGID_JAPANESE | 0x0804 | 0x0404 | 0x0412)
+}
+
+fn query_imm_open_status(target_hwnd: HWND) -> bool {
+    if target_hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        let ime_wnd = ImmGetDefaultIMEWnd(target_hwnd);
+        if ime_wnd.is_null() {
+            return false;
+        }
+        let mut result: usize = 0;
+        let ok = SendMessageTimeoutW(
+            ime_wnd,
+            WM_IME_CONTROL_MSG,
+            IMC_GETOPENSTATUS_CMD,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            25,
+            &mut result,
+        );
+        ok != 0 && result != 0
+    }
+}
+
+/// Captures foreground/focus HWNDs, detects focus changes (resetting composition &
+/// `left_context` on switch), and builds [`ForegroundImeContext`] for conflict check.
+fn inspect_foreground_and_handle_focus(rt: &mut HookRuntime) -> ForegroundImeContext {
+    let fg_hwnd = unsafe { GetForegroundWindow() };
+    let mut fg_pid: u32 = 0;
+    let fg_tid = if !fg_hwnd.is_null() {
+        unsafe { GetWindowThreadProcessId(fg_hwnd, &mut fg_pid) }
+    } else {
+        0
+    };
+
+    let focus_hwnd = if fg_tid != 0 {
+        let mut gui: GUITHREADINFO = unsafe { std::mem::zeroed() };
+        gui.cbSize = size_of::<GUITHREADINFO>() as u32;
+        if unsafe { GetGUIThreadInfo(fg_tid, &mut gui) } != 0 {
+            gui.hwndFocus
+        } else {
+            null_mut()
+        }
+    } else {
+        null_mut()
+    };
+
+    let focus_tid = if !focus_hwnd.is_null() {
+        unsafe { GetWindowThreadProcessId(focus_hwnd, null_mut()) }
+    } else {
+        0
+    };
+
+    let focus_target = FocusTarget {
+        foreground_hwnd: fg_hwnd as isize,
+        focus_hwnd: focus_hwnd as isize,
+    };
+    let focus_changed = rt.focus_tracker.observe(focus_target);
+    if focus_changed {
+        rt.cached_override = None;
+        unsafe {
+            let session = &mut *rt.session;
+            if session.reset_for_focus_change() {
+                debug!(
+                    fg_hwnd = focus_target.foreground_hwnd,
+                    focus_hwnd = focus_target.focus_hwnd,
+                    "focus changed; discarded uncommitted composition and cleared left_context"
+                );
+            }
+            let _ = rt.sink.clear_composition();
+        }
+    }
+
+    let layout_tid = if focus_tid != 0 { focus_tid } else { fg_tid };
+    let hkl = unsafe { GetKeyboardLayout(layout_tid) };
+    let fg_lang_id = ((hkl as usize) & 0xFFFF) as u16;
+
+    // 1. Cross-process shared memory signal from tsuzuri_tsf.dll (instant, zero blocking).
+    let tsuzuri_tsf_shm_active = is_tsuzuri_tsf_shm_active(fg_pid, fg_tid, focus_tid);
+
+    // 2. TSF active keyboard profile via ITfInputProcessorProfileMgr (scoped to fg_lang_id).
+    let (mut tsf_profile_is_tsuzuri, mut tsf_profile_is_external_tip) = (false, false);
+    if !tsuzuri_tsf_shm_active {
+        if let Some(ref mgr) = rt.profile_mgr {
+            let mut profile = TF_INPUTPROCESSORPROFILE::default();
+            if unsafe { mgr.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile) }.is_ok() {
+                if profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
+                    && profile.langid == fg_lang_id
+                {
+                    if profile.clsid == CLSID_TSUZURI_TIP_WIN {
+                        tsf_profile_is_tsuzuri = true;
+                    } else {
+                        tsf_profile_is_external_tip = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Cached HKCU InputMethodOverride (refreshed on focus change or every 250ms).
+    let input_method_override = if !tsuzuri_tsf_shm_active
+        && !tsf_profile_is_tsuzuri
+        && !tsf_profile_is_external_tip
+    {
+        let now = Instant::now();
+        let needs_refresh = match rt.cached_override {
+            Some(ref c) => now.duration_since(c.fetched_at) >= Duration::from_millis(250),
+            None => true,
+        };
+        if needs_refresh {
+            let val = read_hkcu_input_method_override();
+            rt.cached_override = Some(CachedOverride {
+                value: val,
+                fetched_at: now,
+            });
+        }
+        rt.cached_override.as_ref().and_then(|c| c.value)
+    } else {
+        None
+    };
+
+    // 4. IMM open status fallback for CJK IMEs (e.g. Microsoft IME toggled via Win+Space
+    //    without InputMethodOverride). Only queried when earlier checks did not decide pass-through.
+    let imm_ime_open = if !tsuzuri_tsf_shm_active
+        && !tsf_profile_is_tsuzuri
+        && !tsf_profile_is_external_tip
+        && is_cjk_ime_lang(fg_lang_id)
+    {
+        let target = if !focus_hwnd.is_null() {
+            focus_hwnd
+        } else {
+            fg_hwnd
+        };
+        query_imm_open_status(target)
+    } else {
+        false
+    };
+
+    ForegroundImeContext {
+        tsuzuri_tsf_shm_active,
+        tsf_profile_is_tsuzuri,
+        tsf_profile_is_external_tip,
+        imm_ime_open,
+        fg_lang_id,
+        input_method_override,
+    }
 }
 
 fn is_key_down(vk: u16) -> bool {
@@ -347,6 +611,39 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 let decision =
                     evaluate_hook_event(rt.options.accept_injected, is_injected, extra_info);
                 if !decision.should_process() {
+                    return false;
+                }
+
+                // Detect focus/window changes (resetting composition + left_context) and
+                // check whether Tsuzuri TSF TIP or an external IME (e.g. MS-IME) owns the
+                // foreground window so the low-level hook never collides with them.
+                let ime_ctx = inspect_foreground_and_handle_focus(rt);
+                let conflict = evaluate_ime_conflict(ime_ctx);
+                if !conflict.should_process_in_hook() {
+                    let session = &mut *rt.session;
+                    if session.phase() != ImePhase::Empty {
+                        session.reset_for_focus_change();
+                        let _ = rt.sink.clear_composition();
+                    }
+                    // Emit trace record with consumed=false so E2E tests (T-14) can confirm
+                    // the hook observed keys and cleanly passed them through.
+                    if let Ok(mut trace_guard) = rt.trace.try_borrow_mut() {
+                        if let Some(ref mut recorder) = *trace_guard {
+                            let (seq, run_keys) = recorder.begin_received_key();
+                            let _ = recorder.finish_received_key(
+                                seq,
+                                run_keys,
+                                kb.vkCode,
+                                kb.scanCode,
+                                kb.flags,
+                                extra_info,
+                                is_injected,
+                                decision,
+                                false,
+                                kb.vkCode == 0x0D,
+                            );
+                        }
+                    }
                     return false;
                 }
 
@@ -497,6 +794,13 @@ impl InputFrontend for Win32HookFrontend {
             None
         };
 
+        // Initialize COM STA on the hook thread so ITfInputProcessorProfileMgr can query
+        // the active TSF keyboard profile without colliding with Tsuzuri TSF or MS-IME.
+        let com_init_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+        let profile_mgr: Option<ITfInputProcessorProfileMgr> = unsafe {
+            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER).ok()
+        };
+
         HOOK_STATE.with(|cell| {
             *cell.borrow_mut() = Some(HookRuntime {
                 session: session as *mut ImeSession,
@@ -507,6 +811,9 @@ impl InputFrontend for Win32HookFrontend {
                 ),
                 options: self.options.clone(),
                 trace: shared_trace,
+                focus_tracker: FocusTracker::default(),
+                profile_mgr,
+                cached_override: None,
             });
         });
 
@@ -517,6 +824,11 @@ impl InputFrontend for Win32HookFrontend {
             HOOK_STATE.with(|cell| {
                 *cell.borrow_mut() = None;
             });
+            if com_init_ok {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
             return Err(FrontendError::Platform(
                 "SetWindowsHookExW(WH_KEYBOARD_LL) returned NULL".to_string(),
             ));
@@ -593,6 +905,13 @@ impl InputFrontend for Win32HookFrontend {
 
         if let Some(ref svc) = updater {
             svc.stop();
+        }
+        drop(_tray);
+        drop(_guard);
+        if com_init_ok {
+            unsafe {
+                CoUninitialize();
+            }
         }
         Ok(())
     }

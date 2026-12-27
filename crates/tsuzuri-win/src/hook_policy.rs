@@ -19,6 +19,160 @@ use serde_json::json;
 /// own `SendInput` output back into itself.
 pub const TSUZURI_SENDINPUT_SIGNATURE: usize = 0x5453_5A52;
 
+/// Registry GUID string (without braces, uppercase) for `CLSID_TSUZURI_TIP`
+/// (`{7D3A6A21-4B8E-4E63-9C4D-1F2E8B5A7301}`).
+pub const TSUZURI_TIP_CLSID_HEX: &str = "7D3A6A21-4B8E-4E63-9C4D-1F2E8B5A7301";
+
+/// Win32 `LANGID` for Japanese (`ja-JP`, `0x0411`).
+pub const LANGID_JAPANESE: u16 = 0x0411;
+
+/// Classification of `HKCU\Control Panel\International\User Profile\InputMethodOverride`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMethodOverrideKind {
+    /// Override selects Tsuzuri's own TSF TIP (`CLSID_TSUZURI_TIP`).
+    TsuzuriTsf,
+    /// Override selects another TSF TIP (e.g. Microsoft IME).
+    ExternalTip,
+    /// Override selects a plain keyboard layout (e.g. `0409:00000409`).
+    PlainKeyboardLayout,
+}
+
+/// Parses `HKCU\Control Panel\International\User Profile\InputMethodOverride`
+/// (e.g. `0411:{7D3A6A21-...}{7D3A6A22-...}` or `0409:00000409`) into `(lang_id, kind)`.
+pub fn parse_input_method_override(raw: &str) -> Option<(u16, InputMethodOverrideKind)> {
+    let trimmed = raw.trim();
+    let (lang_hex, rest) = trimmed.split_once(':')?;
+    let lang_id = u16::from_str_radix(lang_hex.trim(), 16).ok()?;
+    let rest_trim = rest.trim();
+    if rest_trim.starts_with('{') {
+        let upper = rest_trim.to_ascii_uppercase();
+        if upper.contains(TSUZURI_TIP_CLSID_HEX) {
+            Some((lang_id, InputMethodOverrideKind::TsuzuriTsf))
+        } else {
+            Some((lang_id, InputMethodOverrideKind::ExternalTip))
+        }
+    } else if !rest_trim.is_empty() {
+        Some((lang_id, InputMethodOverrideKind::PlainKeyboardLayout))
+    } else {
+        None
+    }
+}
+
+/// Snapshot of the foreground window's active IME / TSF TIP state, passed into
+/// [`evaluate_ime_conflict`] so the conflict-avoidance policy is unit-tested on Linux.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ForegroundImeContext {
+    /// True when `tsuzuri_tsf.dll` reports (via `Local\TsuzuriTsfActiveState`) that
+    /// Tsuzuri TSF TIP is active in the foreground process/thread.
+    pub tsuzuri_tsf_shm_active: bool,
+    /// True when `ITfInputProcessorProfileMgr::GetActiveProfile` reports Tsuzuri's
+    /// TIP CLSID as active for the foreground language.
+    pub tsf_profile_is_tsuzuri: bool,
+    /// True when `ITfInputProcessorProfileMgr::GetActiveProfile` reports a non-Tsuzuri
+    /// TSF TIP (e.g. Microsoft IME) as active for the foreground language.
+    pub tsf_profile_is_external_tip: bool,
+    /// True when IMM (`ImmGetDefaultIMEWnd` + `WM_IME_CONTROL`/`IMC_GETOPENSTATUS`)
+    /// reports an open IME on the foreground window.
+    pub imm_ime_open: bool,
+    /// Primary language ID of the foreground thread's `HKL` (`(hkl as usize & 0xFFFF) as u16`).
+    pub fg_lang_id: u16,
+    /// Parsed `InputMethodOverride` for the current user, if any.
+    pub input_method_override: Option<(u16, InputMethodOverrideKind)>,
+}
+
+/// Decision on whether the low-level hook should handle a key or pass it through
+/// to avoid colliding with Tsuzuri TSF TIP or an external IME (Microsoft IME, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImeConflictDecision {
+    /// No conflicting TSF TIP or open external IME -> process in low-level hook.
+    ProcessInHook,
+    /// Tsuzuri's own TSF TIP is active -> pass through to prevent double conversion.
+    PassThroughTsuzuriTsf,
+    /// An external IME (such as Microsoft IME) is active/open -> pass through.
+    PassThroughExternalIme,
+}
+
+impl ImeConflictDecision {
+    pub fn should_process_in_hook(self) -> bool {
+        matches!(self, Self::ProcessInHook)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProcessInHook => "process_in_hook",
+            Self::PassThroughTsuzuriTsf => "pass_through_tsuzuri_tsf",
+            Self::PassThroughExternalIme => "pass_through_external_ime",
+        }
+    }
+}
+
+/// Pure, OS-independent IME conflict avoidance policy.
+///
+/// Rules:
+/// 1. If Tsuzuri's TSF TIP is active (shared-memory signal or `GetActiveProfile`),
+///    ALWAYS pass through (`PassThroughTsuzuriTsf`) so TSF handles input alone.
+/// 2. If another TSF TIP is active or IMM reports an open IME (`IMC_GETOPENSTATUS != 0`),
+///    pass through (`PassThroughExternalIme`) to prevent MS-IME collision.
+/// 3. If the foreground thread uses a Japanese HKL (`0x0411`) AND the user's
+///    `InputMethodOverride` targets `0x0411` with a TIP (`{CLSID}{GUID}`), pass through
+///    accordingly. Plain `LoadKeyboardLayoutW("00000411")` without any active TIP or
+///    open IMM (as used by JIS layout test T-13) continues to `ProcessInHook`.
+pub fn evaluate_ime_conflict(ctx: ForegroundImeContext) -> ImeConflictDecision {
+    if ctx.tsuzuri_tsf_shm_active || ctx.tsf_profile_is_tsuzuri {
+        return ImeConflictDecision::PassThroughTsuzuriTsf;
+    }
+    if ctx.tsf_profile_is_external_tip || ctx.imm_ime_open {
+        return ImeConflictDecision::PassThroughExternalIme;
+    }
+    if let Some((ov_lang, ov_kind)) = ctx.input_method_override {
+        if ov_lang == ctx.fg_lang_id && ctx.fg_lang_id == LANGID_JAPANESE {
+            match ov_kind {
+                InputMethodOverrideKind::TsuzuriTsf => {
+                    return ImeConflictDecision::PassThroughTsuzuriTsf;
+                }
+                InputMethodOverrideKind::ExternalTip => {
+                    return ImeConflictDecision::PassThroughExternalIme;
+                }
+                InputMethodOverrideKind::PlainKeyboardLayout => {}
+            }
+        }
+    }
+    ImeConflictDecision::ProcessInHook
+}
+
+/// Identifies the active foreground window and focused child control HWND.
+/// Tracking BOTH catches top-level window switches (e.g. Notepad A -> Notepad B)
+/// AND intra-window control focus switches (e.g. TextBox A -> TextBox B in the same Form).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FocusTarget {
+    pub foreground_hwnd: isize,
+    pub focus_hwnd: isize,
+}
+
+/// Stateful tracker that reports `true` whenever focus moves to a different
+/// window or child control.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FocusTracker {
+    last: Option<FocusTarget>,
+}
+
+impl FocusTracker {
+    /// Records the current focus target and returns `true` iff it differs from
+    /// the previously observed target.
+    pub fn observe(&mut self, current: FocusTarget) -> bool {
+        let changed = match self.last {
+            Some(prev) => prev != current,
+            None => false,
+        };
+        self.last = Some(current);
+        changed
+    }
+
+    pub fn last(&self) -> Option<FocusTarget> {
+        self.last
+    }
+}
+
 /// Fast-path check used at the very entry of `low_level_keyboard_proc` BEFORE
 /// borrowing `HOOK_STATE`, preventing synchronous `SendInput` re-entrancy from
 /// touching `RefCell`.
@@ -595,5 +749,122 @@ mod tests {
         assert_eq!(c.run_hook_received, 0);
         assert_eq!(c.total_send_input_accepted, 10);
         assert_eq!(c.total_unicode_chars, 5);
+    }
+
+    #[test]
+    fn ime_conflict_policy_passes_through_for_tsuzuri_tsf_and_ms_ime_but_keeps_jis_hook() {
+        // 1. Plain en-US app -> process in hook.
+        assert_eq!(
+            evaluate_ime_conflict(ForegroundImeContext {
+                fg_lang_id: 0x0409,
+                ..Default::default()
+            }),
+            ImeConflictDecision::ProcessInHook
+        );
+
+        // 2. Tsuzuri TSF active via shared memory -> pass through.
+        assert_eq!(
+            evaluate_ime_conflict(ForegroundImeContext {
+                tsuzuri_tsf_shm_active: true,
+                fg_lang_id: LANGID_JAPANESE,
+                ..Default::default()
+            }),
+            ImeConflictDecision::PassThroughTsuzuriTsf
+        );
+
+        // 3. Tsuzuri TSF active via InputMethodOverride on ja-JP window -> pass through.
+        let ov_tsuzuri = parse_input_method_override(
+            "0411:{7D3A6A21-4B8E-4E63-9C4D-1F2E8B5A7301}{7D3A6A22-4B8E-4E63-9C4D-1F2E8B5A7302}",
+        );
+        assert_eq!(
+            ov_tsuzuri,
+            Some((LANGID_JAPANESE, InputMethodOverrideKind::TsuzuriTsf))
+        );
+        assert_eq!(
+            evaluate_ime_conflict(ForegroundImeContext {
+                fg_lang_id: LANGID_JAPANESE,
+                input_method_override: ov_tsuzuri,
+                ..Default::default()
+            }),
+            ImeConflictDecision::PassThroughTsuzuriTsf
+        );
+
+        // 4. Microsoft IME open (IMM) or active TIP or InputMethodOverride -> pass through.
+        let ov_msime = parse_input_method_override(
+            "0411:{03B5835F-33FD-46D7-B237-E5A3C60E1520}{A76C93D9-91F4-4109-97F5-D71C7072531F}",
+        );
+        assert_eq!(
+            ov_msime,
+            Some((LANGID_JAPANESE, InputMethodOverrideKind::ExternalTip))
+        );
+        assert_eq!(
+            evaluate_ime_conflict(ForegroundImeContext {
+                fg_lang_id: LANGID_JAPANESE,
+                input_method_override: ov_msime,
+                ..Default::default()
+            }),
+            ImeConflictDecision::PassThroughExternalIme
+        );
+        assert_eq!(
+            evaluate_ime_conflict(ForegroundImeContext {
+                fg_lang_id: LANGID_JAPANESE,
+                imm_ime_open: true,
+                ..Default::default()
+            }),
+            ImeConflictDecision::PassThroughExternalIme
+        );
+        assert_eq!(
+            evaluate_ime_conflict(ForegroundImeContext {
+                fg_lang_id: LANGID_JAPANESE,
+                tsf_profile_is_external_tip: true,
+                ..Default::default()
+            }),
+            ImeConflictDecision::PassThroughExternalIme
+        );
+
+        // 5. T-13 JIS keyboard layout loaded directly (HKL=0x0411, no TIP, IMM closed, en-US override)
+        // MUST continue processing in hook!
+        let ov_enus = parse_input_method_override("0409:00000409");
+        assert_eq!(
+            ov_enus,
+            Some((0x0409, InputMethodOverrideKind::PlainKeyboardLayout))
+        );
+        assert_eq!(
+            evaluate_ime_conflict(ForegroundImeContext {
+                fg_lang_id: LANGID_JAPANESE,
+                input_method_override: ov_enus,
+                ..Default::default()
+            }),
+            ImeConflictDecision::ProcessInHook
+        );
+    }
+
+    #[test]
+    fn focus_tracker_detects_both_window_and_child_control_changes() {
+        let mut tracker = FocusTracker::default();
+        let box_a = FocusTarget {
+            foreground_hwnd: 100,
+            focus_hwnd: 101,
+        };
+        let box_b_same_form = FocusTarget {
+            foreground_hwnd: 100,
+            focus_hwnd: 102,
+        };
+        let other_window = FocusTarget {
+            foreground_hwnd: 200,
+            focus_hwnd: 201,
+        };
+
+        // First observation establishes baseline (no reset).
+        assert!(!tracker.observe(box_a));
+        assert!(!tracker.observe(box_a));
+
+        // Switching to another TextBox inside the SAME Form triggers reset.
+        assert!(tracker.observe(box_b_same_form));
+        assert!(!tracker.observe(box_b_same_form));
+
+        // Switching to a different top-level window triggers reset.
+        assert!(tracker.observe(other_window));
+        assert!(!tracker.observe(other_window));
     }
 }

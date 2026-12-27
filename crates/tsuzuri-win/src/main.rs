@@ -16,7 +16,9 @@ use tsuzuri_win::single_instance::{SingleInstanceError, SingleInstanceGuard};
 #[cfg(windows)]
 use tsuzuri_win::settings_ui::open_settings_window;
 #[cfg(windows)]
-use tsuzuri_win::updater_win::{run_apply_update_helper, ApplyUpdateHelperArgs};
+use tsuzuri_win::updater_win::{
+    run_apply_update_helper, run_rollback_elevated, ApplyUpdateHelperArgs, RollbackElevatedArgs,
+};
 #[cfg(windows)]
 use tsuzuri_win::win32_hook::Win32HookFrontend;
 
@@ -36,9 +38,14 @@ fn main() -> ExitCode {
     let mut cli_trace = false;
     let mut cli_trace_log: Option<PathBuf> = None;
     let mut apply_update_helper = false;
+    let mut rollback_elevated = false;
     let mut helper_installer: Option<PathBuf> = None;
     let mut helper_install_dir: Option<PathBuf> = None;
+    let mut helper_backup_dir: Option<PathBuf> = None;
+    let mut helper_preferred_tsf: Option<PathBuf> = None;
     let mut helper_expected_version: Option<String> = None;
+    let mut helper_expected_tsf_sha256: Option<String> = None;
+    let mut helper_previous_version: Option<String> = None;
     let mut helper_parent_pid: u32 = 0;
 
     let mut i = 0;
@@ -54,6 +61,43 @@ fn main() -> ExitCode {
             "--test-accept-injected" => cli_accept_injected = true,
             "--test-trace" => cli_trace = true,
             "--apply-update-helper" => apply_update_helper = true,
+            "--rollback-elevated" => rollback_elevated = true,
+            "--backup-dir" => {
+                if let Some(next) = args.get(i + 1) {
+                    helper_backup_dir = Some(PathBuf::from(next));
+                    i += 1;
+                } else {
+                    error!("--backup-dir requires a directory path");
+                    return ExitCode::FAILURE;
+                }
+            }
+            "--preferred-tsf" => {
+                if let Some(next) = args.get(i + 1) {
+                    helper_preferred_tsf = Some(PathBuf::from(next));
+                    i += 1;
+                } else {
+                    error!("--preferred-tsf requires a file path");
+                    return ExitCode::FAILURE;
+                }
+            }
+            "--expected-tsf-sha256" => {
+                if let Some(next) = args.get(i + 1) {
+                    helper_expected_tsf_sha256 = Some(next.clone());
+                    i += 1;
+                } else {
+                    error!("--expected-tsf-sha256 requires a hex digest");
+                    return ExitCode::FAILURE;
+                }
+            }
+            "--previous-version" => {
+                if let Some(next) = args.get(i + 1) {
+                    helper_previous_version = Some(next.clone());
+                    i += 1;
+                } else {
+                    error!("--previous-version requires a version string");
+                    return ExitCode::FAILURE;
+                }
+            }
             "--installer" => {
                 if let Some(next) = args.get(i + 1) {
                     helper_installer = Some(PathBuf::from(next));
@@ -157,6 +201,37 @@ fn main() -> ExitCode {
         i += 1;
     }
 
+    if rollback_elevated {
+        #[cfg(windows)]
+        {
+            let (Some(backup_dir), Some(install_dir), Some(preferred_tsf_path)) =
+                (helper_backup_dir, helper_install_dir, helper_preferred_tsf)
+            else {
+                error!("--rollback-elevated requires --backup-dir, --install-dir, and --preferred-tsf");
+                return ExitCode::FAILURE;
+            };
+            return run_rollback_elevated(RollbackElevatedArgs {
+                backup_dir,
+                install_dir,
+                preferred_tsf_path,
+                expected_tsf_sha256: helper_expected_tsf_sha256,
+                previous_version: helper_previous_version,
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (
+                helper_backup_dir,
+                helper_install_dir,
+                helper_preferred_tsf,
+                helper_expected_tsf_sha256,
+                helper_previous_version,
+            );
+            error!("--rollback-elevated is only supported on Windows");
+            return ExitCode::FAILURE;
+        }
+    }
+
     if apply_update_helper {
         #[cfg(windows)]
         {
@@ -172,6 +247,7 @@ fn main() -> ExitCode {
                 installer_path,
                 install_dir,
                 expected_version,
+                expected_tsf_sha256: helper_expected_tsf_sha256,
                 parent_pid: helper_parent_pid,
                 config_path,
             });
@@ -182,6 +258,7 @@ fn main() -> ExitCode {
                 helper_installer,
                 helper_install_dir,
                 helper_expected_version,
+                helper_expected_tsf_sha256,
                 helper_parent_pid,
             );
             error!("--apply-update-helper is only supported on Windows");
