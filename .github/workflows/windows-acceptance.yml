@@ -439,13 +439,21 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $extra = '"--ctx-size", "512", "--metrics", "--no-webui", "-t", "4"'
-          cargo build --release --locked -p tsuzuri-win -p tsuzuri-tsf
+          # main の Cargo.toml は 0.3.1 以降に上がっているため、旧版 0.3.0 をビルドする前に
+          # 明示的に 0.3.0 へ落としてからビルドする（以前は main が 0.3.0 である前提だった）。
+          $cargoPath = Join-Path (Get-Location) 'Cargo.toml'
+          $cargoOrig = Get-Content -LiteralPath $cargoPath -Raw
+          $cargoOld = $cargoOrig -replace '(?m)^version = "[^"]+"', 'version = "0.3.0"'
+          if ($cargoOld -eq $cargoOrig -and ($cargoOrig -notmatch '(?m)^version = "0\.3\.0"')) { throw 'workspace version line not found in Cargo.toml' }
+          [System.IO.File]::WriteAllText($cargoPath, $cargoOld, (New-Object System.Text.UTF8Encoding($false)))
+          cargo build --release -p tsuzuri-win -p tsuzuri-tsf
+          if ($LASTEXITCODE -ne 0) { throw 'old build failed' }
           & .\packaging\windows\build-installer.ps1 -Version 0.3.0 -LlamaDir $env:LLAMA_DIR -ModelGguf $env:MODEL_PATH -OutDir dist-old -SidecarExtraArgs $extra
           if ($LASTEXITCODE -ne 0) { throw 'old installer build failed' }
-          $cargo = Get-Content -LiteralPath Cargo.toml -Raw
-          $cargo2 = $cargo -replace '(?m)^version = "0\.3\.0"', 'version = "0.3.1"'
+          $cargo = Get-Content -LiteralPath $cargoPath -Raw
+          $cargo2 = $cargo -replace '(?m)^version = "[^"]+"', 'version = "0.3.1"'
           if ($cargo2 -eq $cargo) { throw 'version bump 0.3.0 -> 0.3.1 failed' }
-          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'Cargo.toml'), $cargo2, (New-Object System.Text.UTF8Encoding($false)))
+          [System.IO.File]::WriteAllText($cargoPath, $cargo2, (New-Object System.Text.UTF8Encoding($false)))
           cargo build --release -p tsuzuri-win -p tsuzuri-tsf
           if ($LASTEXITCODE -ne 0) { throw 'new build failed' }
           & .\packaging\windows\build-installer.ps1 -Version 0.3.1 -LlamaDir $env:LLAMA_DIR -ModelGguf $env:MODEL_PATH -OutDir dist-new -SidecarExtraArgs $extra

@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   Tsuzuri の実モデル E2E テスト（T-11）。Windows 実機で llama-server.exe + 最終 GGUF を使う。
@@ -764,10 +764,23 @@ if (-not $tsfReady) {
             $new = New-WinUserLanguageList ja-JP
             $new[0].InputMethodTips.Clear()
             $new[0].InputMethodTips.Add($TIP)
-            Set-WinUserLanguageList -LanguageList $new -Force
-            Set-WinDefaultInputMethodOverride -InputTip $TIP
-            $langAfter = Get-WinUserLanguageList
-            foreach ($l in $langAfter) { if ($l.InputMethodTips -contains $TIP) { $tsfTipOk = $true } }
+            # T-11I（インストーラ経路）の直後は TIP の登録解除→再登録と言語リスト復元が続くため、
+            # Set-WinUserLanguageList が反映されるまで少し待って再試行する。
+            for ($attempt = 1; $attempt -le 6; $attempt++) {
+                Set-WinUserLanguageList -LanguageList $new -Force
+                Set-WinDefaultInputMethodOverride -InputTip $TIP
+                Start-Sleep -Milliseconds 800
+                $langAfter = Get-WinUserLanguageList
+                $tsfTipOk = $false
+                foreach ($l in $langAfter) { if ($l.InputMethodTips -contains $TIP) { $tsfTipOk = $true } }
+                $langDump = (($langAfter | ForEach-Object { $_.LanguageTag + ':' + ($_.InputMethodTips -join ',') }) -join ' | ')
+                Diag ("TSF profile attempt=$attempt tipOk=$tsfTipOk list=[$langDump]")
+                if ($tsfTipOk) { break }
+            }
+            $ctfTip = Test-Path -LiteralPath ("HKLM:\SOFTWARE\Microsoft\CTF\TIP\" + $CLSID)
+            $inproc = ''
+            try { $inproc = [string](Get-ItemProperty -LiteralPath ("HKLM:\SOFTWARE\Classes\CLSID\" + $CLSID + "\InprocServer32") -ErrorAction Stop).'(default)' } catch { }
+            Diag ("TSF ctfTipKey=$ctfTip inproc=[$inproc]")
         } catch { Diag ("TSF language profile error: " + $_) }
         Diag ("TSF regOk=$tsfRegOk tipOk=$tsfTipOk")
 
