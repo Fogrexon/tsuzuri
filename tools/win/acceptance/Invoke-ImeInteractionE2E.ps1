@@ -803,12 +803,18 @@ try {
         $a.Clear(); [void]$a.Focus(); Pump 100
         Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
         $before = $a.Text
-        Send-Tap -Vk 0x41 -Modifiers @(0x11); Pump 120
-        Send-Tap -Vk 0x2E; Pump 200
+        Send-Tap -Vk 0x41 -Modifiers @(0x11) -HoldMs 80; Pump 250
+        $selAfterCtrlA = $a.SelectionLength
+        Send-Tap -Vk 0x2E -HoldMs 80; Pump 250
         $cleared = $a.Text
+        $selAfterDelete = $a.SelectionLength
+        Diag ("T-17-03 before=[" + $before + "] selAfterCtrlA=$selAfterCtrlA cleared=[" + $cleared + "] selAfterDelete=$selAfterDelete")
         Send-Text 'nihongo'; Pump 250; Send-Tap -Vk 0x0D; Pump 700
         $after = $a.Text
         Add-Check -Id 'T-17-03' -Case 'フック: 外部削除（Ctrl+A+Delete）後に入力 → 日本語のみ（A の文が混ざらない）' `
+            -Pass (($before -ceq '日本語') -and ($cleared -eq '') -and ($after -ceq '日本語')) `
+            -Expected 'before=日本語 / 削除後=空 / 再入力後=日本語' -Actual ("before=[" + $before + "] selAfterCtrlA=$selAfterCtrlA cleared=[" + $cleared + "] selAfterDelete=$selAfterDelete after=[" + $after + "]")
+`
             -Pass (($before -ceq '日本語') -and ($cleared -eq '') -and ($after -ceq '日本語')) `
             -Expected 'before=日本語 / 削除後=空 / 再入力後=日本語' -Actual ("before=[" + $before + "] cleared=[" + $cleared + "] after=[" + $after + "]")
     } catch { Add-Case -Id 'T-17-03' -Case 'フック: 外部削除' -Status 'FAIL' -Detail ($_.Exception.Message) }
