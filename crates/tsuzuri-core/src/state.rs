@@ -179,6 +179,7 @@ pub struct ImeSession {
     candidates: Vec<ConversionCandidate>,
     selected_index: usize,
     left_context: String,
+    use_left_context: bool,
     enter_behavior: EnterBehavior,
     max_candidates: usize,
     learning: LearningDictionary,
@@ -197,11 +198,24 @@ impl ImeSession {
             candidates: Vec::new(),
             selected_index: 0,
             left_context: String::new(),
+            use_left_context: false,
             enter_behavior: EnterBehavior::ConvertAndCommit,
             max_candidates: 5,
             learning: LearningDictionary::in_memory(),
             engine,
         }
+    }
+
+    pub fn with_use_left_context(mut self, enabled: bool) -> Self {
+        self.use_left_context = enabled;
+        if !enabled {
+            self.left_context.clear();
+        }
+        self
+    }
+
+    pub fn use_left_context(&self) -> bool {
+        self.use_left_context
     }
 
     pub fn with_enter_behavior(mut self, behavior: EnterBehavior) -> Self {
@@ -606,9 +620,15 @@ impl ImeSession {
         let learned = self.learning.lookup(&raw_romaji);
 
         // SPEC.md §3.4: Fast path for cost == 0.0 -> do NOT attach raw_romaji.
+        // Only pass `left_context` when explicitly enabled (`engine.use_left_context = true`);
+        // default is empty so left-context-free models never echo previous sentences.
         let req = ConversionRequest {
             reading: reading.clone(),
-            left_context: self.left_context.clone(),
+            left_context: if self.use_left_context {
+                self.left_context.clone()
+            } else {
+                String::new()
+            },
             max_candidates: self.max_candidates,
             raw_romaji: if suspicious {
                 Some(raw_romaji.clone())
@@ -666,6 +686,9 @@ impl ImeSession {
     }
 
     fn push_left_context(&mut self, committed: &str) {
+        if !self.use_left_context {
+            return;
+        }
         self.left_context.push_str(committed);
         let char_count = self.left_context.chars().count();
         if char_count > MAX_LEFT_CONTEXT_CHARS {
@@ -742,7 +765,8 @@ mod tests {
             }
             other => panic!("expected Commit, got {other:?}"),
         }
-        assert_eq!(session.left_context(), "日本語");
+        assert!(!session.use_left_context());
+        assert_eq!(session.left_context(), "");
     }
 
     #[test]
@@ -891,7 +915,8 @@ mod tests {
 
     #[test]
     fn focus_change_discards_uncommitted_composition_and_clears_left_context() {
-        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()))
+            .with_use_left_context(true);
         // Field A: uncommitted "nihongo"
         type_ascii(&mut session, "nihongo");
         assert_eq!(session.phase(), ImePhase::Composing);
@@ -1034,5 +1059,123 @@ mod tests {
             ImeAction::Commit { text, .. } => assert_eq!(text, "返還"),
             other => panic!("expected learned Commit 返還, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn left_context_is_omitted_by_default_and_sent_only_when_enabled() {
+        use crate::converter::{build_jinen_zenz_prompt, JINEN_ZENZ_CONTEXT_TAG};
+
+        // 1. Default (use_left_context = false): ConversionRequest.left_context MUST stay empty.
+        let default_log = Arc::new(Mutex::new(Vec::new()));
+        let mut default_session = ImeSession::new(Box::new(RecordingEngine {
+            requests: Arc::clone(&default_log),
+        }));
+        type_ascii(&mut default_session, "nihongo");
+        match default_session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "日本語"),
+            other => panic!("expected Commit(日本語), got {other:?}"),
+        }
+        type_ascii(&mut default_session, "tsuduri");
+        match default_session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "綴り"),
+            other => panic!("expected Commit(綴り), got {other:?}"),
+        }
+
+        let reqs = default_log.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].left_context, "");
+        assert_eq!(reqs[1].left_context, "");
+        let prompt2 = build_jinen_zenz_prompt(&reqs[1]);
+        assert!(
+            !prompt2.contains(JINEN_ZENZ_CONTEXT_TAG) && !prompt2.contains("日本語"),
+            "default jinen_zenz prompt must not include previous sentence or \\uEE02: {prompt2:?}"
+        );
+
+        // 2. Opt-in (use_left_context = true): previous committed text IS passed to engine.
+        let enabled_log = Arc::new(Mutex::new(Vec::new()));
+        let mut enabled_session = ImeSession::new(Box::new(RecordingEngine {
+            requests: Arc::clone(&enabled_log),
+        }))
+        .with_use_left_context(true);
+        type_ascii(&mut enabled_session, "nihongo");
+        let _ = enabled_session.handle_key(KeyEvent::key(KeyCode::Enter));
+        type_ascii(&mut enabled_session, "tsuduri");
+        let _ = enabled_session.handle_key(KeyEvent::key(KeyCode::Enter));
+
+        let enabled_reqs = enabled_log.lock().unwrap();
+        assert_eq!(enabled_reqs.len(), 2);
+        assert_eq!(enabled_reqs[0].left_context, "");
+        assert_eq!(enabled_reqs[1].left_context, "日本語");
+        let enabled_prompt2 = build_jinen_zenz_prompt(&enabled_reqs[1]);
+        assert!(
+            enabled_prompt2.starts_with(&format!("{JINEN_ZENZ_CONTEXT_TAG}日本語")),
+            "opt-in jinen_zenz prompt should carry left context: {enabled_prompt2:?}"
+        );
+    }
+
+    #[test]
+    fn consecutive_sentences_do_not_echo_previous_text_by_default() {
+        /// Simulates a left-context-free fine-tuned model that echoes `req.left_context`
+        /// whenever non-empty left context is supplied.
+        struct EchoingOnLeftContextEngine {
+            seen_left_contexts: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl ConversionEngine for EchoingOnLeftContextEngine {
+            fn name(&self) -> &str {
+                "EchoingOnLeftContextMock"
+            }
+
+            fn convert(
+                &self,
+                req: &ConversionRequest,
+            ) -> Result<ConversionResult, ConversionError> {
+                self.seen_left_contexts
+                    .lock()
+                    .unwrap()
+                    .push(req.left_context.clone());
+                let mut res = FixedDummyEngine::new().convert(req)?;
+                if !req.left_context.is_empty() {
+                    for c in &mut res.candidates {
+                        c.text = format!("{}{}", req.left_context, c.text);
+                    }
+                }
+                Ok(res)
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut session = ImeSession::new(Box::new(EchoingOnLeftContextEngine {
+            seen_left_contexts: Arc::clone(&seen),
+        }));
+
+        // Commit 3 sentences consecutively in the same field (no focus change).
+        type_ascii(&mut session, "nihongo");
+        let out1 = match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => text,
+            other => panic!("expected Commit 1, got {other:?}"),
+        };
+        assert_eq!(out1, "日本語");
+
+        type_ascii(&mut session, "tsuduri");
+        let out2 = match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => text,
+            other => panic!("expected Commit 2, got {other:?}"),
+        };
+        assert_eq!(out2, "綴り");
+        assert!(!out2.contains("日本語"));
+
+        type_ascii(&mut session, "henkan");
+        let out3 = match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => text,
+            other => panic!("expected Commit 3, got {other:?}"),
+        };
+        assert_eq!(out3, "変換");
+        assert!(!out3.contains("日本語") && !out3.contains("綴り"));
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![String::new(), String::new(), String::new()]
+        );
     }
 }

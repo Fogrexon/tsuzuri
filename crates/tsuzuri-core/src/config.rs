@@ -151,6 +151,11 @@ pub struct EngineConfig {
     pub temperature: f32,
     pub max_tokens: u32,
     pub prompt_format: PromptFormat,
+    /// Whether to pass previously committed text (`left_context`, e.g. `\uEE02...`)
+    /// to the conversion engine. Defaults to `false` because left-context-free
+    /// fine-tuned models (`zenz-v3.2-small-tsuzuri-typo`) echo prior text when
+    /// `\uEE02` is populated. Enable (`true`) only for models trained with left context.
+    pub use_left_context: bool,
 }
 
 impl Default for EngineConfig {
@@ -163,6 +168,7 @@ impl Default for EngineConfig {
             temperature: 0.0,
             max_tokens: 128,
             prompt_format: PromptFormat::Chat,
+            use_left_context: false,
         }
     }
 }
@@ -177,6 +183,7 @@ impl fmt::Debug for EngineConfig {
             .field("temperature", &self.temperature)
             .field("max_tokens", &self.max_tokens)
             .field("prompt_format", &self.prompt_format)
+            .field("use_left_context", &self.use_left_context)
             .finish()
     }
 }
@@ -329,6 +336,13 @@ impl TsuzuriConfig {
                 "jinen_zenz" | "jinen" | "zenz" => {
                     self.engine.prompt_format = PromptFormat::JinenZenz
                 }
+                _ => {}
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_USE_LEFT_CONTEXT") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => self.engine.use_left_context = true,
+                "0" | "false" | "no" | "off" => self.engine.use_left_context = false,
                 _ => {}
             }
         }
@@ -568,12 +582,37 @@ mod tests {
         let cfg = TsuzuriConfig::default();
         assert!(cfg.engine.endpoint.is_none());
         assert!(cfg.engine.model.is_none());
+        assert!(!cfg.engine.use_left_context);
         assert!(!cfg.test.accept_injected);
         assert!(!cfg.test.trace_enabled);
         assert!(cfg.test.trace_log_path.is_none());
         let engine = build_engine(&cfg);
         assert_eq!(engine.name(), "FixedDummy");
         assert!(!engine.is_remote());
+    }
+
+    #[test]
+    fn use_left_context_defaults_to_false_when_omitted_and_can_be_enabled() {
+        // Existing tsuzuri.toml without `use_left_context` MUST default to false.
+        let legacy_cfg = TsuzuriConfig::from_toml_str(
+            r#"
+            [engine]
+            endpoint = "http://127.0.0.1:18080"
+            model = "zenz-v3.2-small-tsuzuri-typo"
+            prompt_format = "jinen_zenz"
+            "#,
+        )
+        .expect("parse legacy toml");
+        assert!(!legacy_cfg.engine.use_left_context);
+
+        let enabled_cfg = TsuzuriConfig::from_toml_str(
+            r#"
+            [engine]
+            use_left_context = true
+            "#,
+        )
+        .expect("parse enabled toml");
+        assert!(enabled_cfg.engine.use_left_context);
     }
 
     #[test]

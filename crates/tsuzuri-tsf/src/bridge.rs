@@ -134,6 +134,7 @@ impl TsfTipCore {
         let session = ImeSession::new(engine)
             .with_enter_behavior(cfg.input.enter_behavior)
             .with_max_candidates(cfg.input.max_candidates)
+            .with_use_left_context(cfg.engine.use_left_context)
             .with_learning_dictionary(learning);
         Self { session }
     }
@@ -318,10 +319,11 @@ mod tests {
 
     #[test]
     fn tsf_focus_lost_and_context_change_discard_composition_and_left_context() {
-        let session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        let session = ImeSession::new(Box::new(FixedDummyEngine::new()))
+            .with_use_left_context(true);
         let mut tip = TsfTipCore::new(session);
 
-        // Commit "日本語" so left_context is populated.
+        // Commit "日本語" so left_context is populated when enabled.
         for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E, 0x47, 0x4F, 0x0D] {
             let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
             let _ = tip.process_key(ev).unwrap();
@@ -346,5 +348,43 @@ mod tests {
         assert_eq!(tip.session().phase(), ImePhase::Composing);
         assert!(tip.on_context_changed());
         assert_eq!(tip.session().phase(), ImePhase::Empty);
+    }
+
+    #[test]
+    fn tsf_default_session_omits_left_context_across_consecutive_commits() {
+        use std::sync::{Arc, Mutex};
+        use tsuzuri_core::{ConversionEngine, ConversionError, ConversionRequest, ConversionResult};
+
+        struct CaptureLeftContext(Arc<Mutex<Vec<String>>>);
+        impl ConversionEngine for CaptureLeftContext {
+            fn name(&self) -> &str {
+                "CaptureLeftContext"
+            }
+            fn convert(
+                &self,
+                req: &ConversionRequest,
+            ) -> Result<ConversionResult, ConversionError> {
+                self.0.lock().unwrap().push(req.left_context.clone());
+                FixedDummyEngine::new().convert(req)
+            }
+        }
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let mut tip = TsfTipCore::new(ImeSession::new(Box::new(CaptureLeftContext(Arc::clone(
+            &captured,
+        )))));
+
+        // Sentence 1: "nihongo" + Enter -> "日本語"
+        for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E, 0x47, 0x4F, 0x0D] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            let _ = tip.process_key(ev).unwrap();
+        }
+        // Sentence 2: "tsuduri" + Enter -> "綴り"
+        for vk in [0x54u16, 0x53, 0x55, 0x44, 0x55, 0x52, 0x49, 0x0D] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            let _ = tip.process_key(ev).unwrap();
+        }
+
+        assert_eq!(*captured.lock().unwrap(), vec![String::new(), String::new()]);
     }
 }

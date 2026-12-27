@@ -79,6 +79,7 @@ Tsuzuri のコード内には **既定のエンドポイント URL・既定の�
    - `TSUZURI_ENDPOINT`: OpenAI 互換 API のベース URL（例: ローカル `llama.cpp` サイドカーなら `http://127.0.0.1:8080`）
    - `TSUZURI_MODEL`: エンドポイント側で提供されているモデル名
    - `TSUZURI_PROMPT_FORMAT`: `chat`（既定・OpenAI 互換 `/v1/chat/completions`）または `jinen_zenz`（karukan / jinen-v2 / zenz-v3.2 互換 `/v1/completions` 特殊トークン形式）
+   - `TSUZURI_USE_LEFT_CONTEXT`: 直前の確定文（左文脈・`\uEE02` スロット）をモデルに渡すか（`true` / `false`、既定 **`false`**。現行の `zenz-v3.2-small-tsuzuri-typo` は左文脈なしで学習しており有効にすると前文を復唱するため既定 OFF。左文脈付きで再学習したモデルを使う場合のみ `true`）
    - `TSUZURI_API_KEY`: 認証が必要な場合の Bearer トークン（設定ファイルに直書きせず環境変数推奨。ログには出力しません）
    - `TSUZURI_TIMEOUT_MS`: HTTP タイムアウト（既定 `5000`）
    - `TSUZURI_ENTER_BEHAVIOR`: `convert_and_commit`（既定）または `commit_hiragana`
@@ -102,6 +103,7 @@ Tsuzuri のコード内には **既定のエンドポイント URL・既定の�
 endpoint = "http://127.0.0.1:18080"
 model = "zenz-v3.2-small-tsuzuri-typo-Q8_0"   # llama-server 側で提供するモデルIDを指定
 prompt_format = "jinen_zenz"
+use_left_context = false                      # 左文脈なし学習モデルのため既定 false（左文脈付きモデル時のみ true）
 
 [sidecar]
 enabled = true

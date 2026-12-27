@@ -174,6 +174,7 @@ fn main() -> ExitCode {
                        TSUZURI_ENDPOINT             OpenAI-compatible base URL (no built-in default)\n\
                        TSUZURI_MODEL                Model ID served by the endpoint (no built-in default)\n\
                        TSUZURI_PROMPT_FORMAT        chat | jinen_zenz (default: chat)\n\
+                       TSUZURI_USE_LEFT_CONTEXT     true | false (default: false; enable only for left-context-trained models)\n\
                        TSUZURI_API_KEY              Optional Bearer token (never logged)\n\
                        TSUZURI_ENTER_BEHAVIOR       convert_and_commit | commit_hiragana\n\
                        TSUZURI_LEARNING_ENABLED     true | false (default: true)\n\
@@ -355,11 +356,13 @@ fn main() -> ExitCode {
     let mut session = ImeSession::new(engine)
         .with_enter_behavior(config.input.enter_behavior)
         .with_max_candidates(config.input.max_candidates)
+        .with_use_left_context(config.engine.use_left_context)
         .with_learning_dictionary(learning);
 
     info!(
         engine = session.engine_name(),
         enter_behavior = ?config.input.enter_behavior,
+        use_left_context = config.engine.use_left_context,
         learning_enabled = learning_enabled,
         sidecar_status = ?sidecar_mgr.as_ref().map(|m| m.status().to_string()),
         "Tsuzuri session initialized"

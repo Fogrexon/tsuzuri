@@ -21,8 +21,14 @@ model = ""
 # プロンプト / API 形式:
 #   "chat"       : OpenAI 互換 POST /v1/chat/completions + JSON Schema（既定）
 #   "jinen_zenz" : karukan / jinen-v2 / zenz-v3.2 互換 POST /v1/completions
-#                  (\uEE02<左文脈>\uEE00<カタカナ読み>\uEE01 特殊トークン方式)
+#                  (\uEE00<カタカナ読み>\uEE01、左文脈有効時は \uEE02<左文脈> を前置)
 prompt_format = "chat"
+
+# 直前の確定文（左文脈 / \uEE02 スロット）を変換エンジンへ渡すか（既定: false）
+# 現行の微調整モデル（zenz-v3.2-small-tsuzuri-typo）は左文脈なしで学習しており、
+# 有効にすると前の文を復唱する不具合が起きるため既定は false。
+# 将来、左文脈付きで再学習したモデルへ差し替える場合のみ true にしてください。
+use_left_context = false
 
 # 認証が必要な場合の API キー。
 # 秘密鍵は設定ファイルに直書きせず、環境変数 `TSUZURI_API_KEY` での指定を推奨します。
