@@ -41,6 +41,7 @@ pub const VK_OEM_5: u16 = 0xDC; // JIS `\`/`|` (¥), US `\`/`|`
 pub const VK_OEM_6: u16 = 0xDD; // `]` / `}`
 pub const VK_OEM_7: u16 = 0xDE; // JIS `^`/`~`, US `'`/`"`, UK `'`/`@`
 pub const VK_OEM_102: u16 = 0xE2; // JIS `\`/`_` (ろ), US/102 `\`/`|`
+pub const VK_PACKET: u16 = 0xE7; // SendInput(KEYEVENTF_UNICODE) synthetic packet
 pub const VK_OEM_AUTO: u16 = 0xF3; // 半角/全角
 pub const VK_OEM_ENLW: u16 = 0xF4; // 半角/全角
 
@@ -112,6 +113,12 @@ pub fn translate_vk_with_resolver<F>(
 where
     F: FnOnce(u16, u32, Modifiers) -> ToUnicodeOutcome,
 {
+    // 0. Never intercept synthetic Unicode packets emitted by SendInput(KEYEVENTF_UNICODE).
+    // Prevents TSF TIP from double-processing characters committed via the low-level hook.
+    if vk == VK_PACKET {
+        return None;
+    }
+
     // 1. IME toggle hotkeys (layout-independent).
     if vk == VK_OEM_AUTO || vk == VK_OEM_ENLW {
         return Some(KeyEvent::with_modifiers(KeyCode::ToggleIme, modifiers));
@@ -291,6 +298,10 @@ mod tests {
     fn dead_keys_shortcuts_and_key_state_synthesis() {
         assert!(translate_vk_with_resolver(0x43, 0, Modifiers::ctrl(), |_, _, _| {
             panic!("Ctrl+C must not invoke ToUnicodeEx")
+        })
+        .is_none());
+        assert!(translate_vk_with_resolver(VK_PACKET, 0, Modifiers::none(), |_, _, _| {
+            panic!("VK_PACKET must never invoke ToUnicodeEx")
         })
         .is_none());
         assert!(

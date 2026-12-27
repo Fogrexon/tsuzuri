@@ -290,7 +290,7 @@ impl ImeSession {
         }
     }
 
-    /// Resets the current composition (e.g. on focus loss) without changing mode or context.
+    /// Resets the current composition (e.g. on Esc×2 or external termination) without changing mode or context.
     pub fn reset_composition(&mut self) {
         self.romaji.clear();
         self.lattice_result = None;
@@ -299,6 +299,18 @@ impl ImeSession {
         self.candidates.clear();
         self.selected_index = 0;
         self.phase = ImePhase::Empty;
+    }
+
+    /// Resets composition AND clears `left_context` when keyboard focus moves to a
+    /// different window or input field so text from a previous form never leaks or
+    /// repeats into the next input field.
+    ///
+    /// Returns `true` if there was an active non-empty composition that was discarded.
+    pub fn reset_for_focus_change(&mut self) -> bool {
+        let had_composition = self.phase != ImePhase::Empty || !self.romaji.is_empty();
+        self.reset_composition();
+        self.left_context.clear();
+        had_composition
     }
 
     /// Feeds an OS-agnostic key event into the state machine.
@@ -535,12 +547,20 @@ impl ImeSession {
                 self.phase = ImePhase::Composing;
                 ImeAction::Updated(self.view())
             }
-            // Backspace returns to Hiragana composing without losing the reading.
+            // Backspace during conversion deletes one kana unit from the reading and returns
+            // to Composing (or Empty if the reading becomes empty).
             KeyCode::Backspace => {
                 self.candidates.clear();
                 self.selected_index = 0;
                 self.showing_raw_romaji = false;
-                self.phase = ImePhase::Composing;
+                self.romaji.backspace_kana();
+                if self.romaji.is_empty() {
+                    self.reset_composition();
+                } else {
+                    self.lattice_result = Some(self.romaji.decode());
+                    self.selected_romaji_index = 0;
+                    self.phase = ImePhase::Composing;
+                }
                 ImeAction::Updated(self.view())
             }
             KeyCode::Char(ch)
@@ -821,6 +841,80 @@ mod tests {
 
         session.handle_key(KeyEvent::key(KeyCode::Backspace));
         assert_eq!(session.phase(), ImePhase::Empty);
+    }
+
+    #[test]
+    fn converting_backspace_deletes_one_kana_and_post_commit_backspace_passes_through() {
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        type_ascii(&mut session, "nihongo");
+        session.handle_key(KeyEvent::key(KeyCode::Space));
+        assert_eq!(session.phase(), ImePhase::Converting);
+        assert_eq!(session.view().preedit_text(), "日本語");
+
+        // Backspace during Converting deletes 1 kana ("ご") and returns to Composing ("にほん").
+        match session.handle_key(KeyEvent::key(KeyCode::Backspace)) {
+            ImeAction::Updated(view) => {
+                assert_eq!(view.phase, ImePhase::Composing);
+                assert_eq!(view.hiragana, "にほん");
+                assert_eq!(view.raw_romaji, "nihon");
+            }
+            other => panic!("expected Updated(Composing), got {other:?}"),
+        }
+
+        // Shift+Enter commits "にほん" directly.
+        match session.handle_key(KeyEvent::with_modifiers(KeyCode::Enter, Modifiers::shift())) {
+            ImeAction::Commit { text, view } => {
+                assert_eq!(text, "にほん");
+                assert_eq!(view.phase, ImePhase::Empty);
+            }
+            other => panic!("expected Commit(にほん), got {other:?}"),
+        }
+
+        // Post-commit Backspace on Empty MUST PassThrough to the app.
+        assert_eq!(
+            session.handle_key(KeyEvent::key(KeyCode::Backspace)),
+            ImeAction::PassThrough
+        );
+
+        // Single-kana Converting + Backspace returns all the way to Empty.
+        type_ascii(&mut session, "ka");
+        session.handle_key(KeyEvent::key(KeyCode::Space));
+        assert_eq!(session.phase(), ImePhase::Converting);
+        match session.handle_key(KeyEvent::key(KeyCode::Backspace)) {
+            ImeAction::Updated(view) => {
+                assert_eq!(view.phase, ImePhase::Empty);
+                assert_eq!(view.raw_romaji, "");
+            }
+            other => panic!("expected Updated(Empty), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn focus_change_discards_uncommitted_composition_and_clears_left_context() {
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        // Field A: uncommitted "nihongo"
+        type_ascii(&mut session, "nihongo");
+        assert_eq!(session.phase(), ImePhase::Composing);
+        assert!(session.reset_for_focus_change());
+        assert_eq!(session.phase(), ImePhase::Empty);
+        assert_eq!(session.view().raw_romaji, "");
+
+        // Field B: type "tsuduri" + Enter -> only field B text is committed
+        type_ascii(&mut session, "tsuduri");
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "綴り"),
+            other => panic!("expected Commit(綴り), got {other:?}"),
+        }
+        assert_eq!(session.left_context(), "綴り");
+
+        // Moving to field C clears left_context so previous form text does not bleed
+        assert!(!session.reset_for_focus_change());
+        assert_eq!(session.left_context(), "");
+        type_ascii(&mut session, "nihongo");
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "日本語"),
+            other => panic!("expected Commit(日本語), got {other:?}"),
+        }
     }
 
     #[test]

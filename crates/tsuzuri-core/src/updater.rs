@@ -250,6 +250,9 @@ pub struct PlatformArtifact {
     pub sha256: String,
     pub size: u64,
     pub signature: String,
+    /// Optional expected lowercase SHA-256 hex digest of the installed TSF DLL (`tsuzuri_tsf*.dll`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tsf_dll_sha256: Option<String>,
 }
 
 /// Auto-update manifest (`latest.json`, schema v1).
@@ -732,46 +735,91 @@ impl UpdateClient {
 /// live outside `install_dir` and are NEVER touched by backup/rollback.
 pub const BACKUP_BINARY_NAMES: &[&str] = &["tsuzuri-win.exe", "tsuzuri_tsf.dll"];
 
-/// Snapshot of backed-up pre-update binaries (`tsuzuri-win.exe`, `tsuzuri_tsf.dll`).
+/// Snapshot of backed-up pre-update binaries (`tsuzuri-win.exe`, registered `tsuzuri_tsf*.dll`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateBackup {
     pub install_dir: PathBuf,
     pub backup_dir: PathBuf,
     pub backed_up_files: Vec<String>,
+    /// Actual registered TSF DLL path prior to the update (from `HKLM\Software\Tsuzuri\TsfDll`
+    /// or fallback `<install_dir>\tsuzuri_tsf.dll`).
+    pub original_tsf_dll_path: Option<PathBuf>,
+    /// SHA-256 hex digest of the backed-up TSF DLL for post-rollback verification.
+    pub original_tsf_dll_sha256: Option<String>,
+    /// Installed application version prior to the update (for registry restoration on rollback).
+    pub previous_version: Option<String>,
 }
 
 impl UpdateBackup {
-    /// Copies existing Tsuzuri binaries from `install_dir` into `backup_dir`.
+    /// Copies existing Tsuzuri binaries from `install_dir` into `backup_dir` using
+    /// `<install_dir>\tsuzuri_tsf.dll` as the default TSF DLL path.
     pub fn create(install_dir: &Path, backup_dir: &Path) -> Result<Self, UpdateError> {
+        let default_tsf = install_dir.join("tsuzuri_tsf.dll");
+        Self::create_with_context(install_dir, &default_tsf, None, backup_dir)
+    }
+
+    /// Copies existing `tsuzuri-win.exe` and the currently registered TSF DLL (`tsf_dll_path`,
+    /// which may be versioned such as `tsuzuri_tsf-0.3.1.dll`) into `backup_dir`, recording
+    /// its path, SHA-256, and `previous_version` for lock-safe rollback.
+    pub fn create_with_context(
+        install_dir: &Path,
+        tsf_dll_path: &Path,
+        previous_version: Option<String>,
+        backup_dir: &Path,
+    ) -> Result<Self, UpdateError> {
         fs::create_dir_all(backup_dir).map_err(|source| UpdateError::Io {
             path: backup_dir.to_path_buf(),
             source,
         })?;
 
         let mut backed_up_files = Vec::new();
-        for &name in BACKUP_BINARY_NAMES {
-            let src = install_dir.join(name);
-            if src.exists() {
-                let dst = backup_dir.join(name);
-                fs::copy(&src, &dst).map_err(|source| UpdateError::Io { path: dst, source })?;
-                backed_up_files.push(name.to_string());
-            }
+
+        let exe_src = install_dir.join("tsuzuri-win.exe");
+        if exe_src.exists() {
+            let dst = backup_dir.join("tsuzuri-win.exe");
+            fs::copy(&exe_src, &dst).map_err(|source| UpdateError::Io { path: dst, source })?;
+            backed_up_files.push("tsuzuri-win.exe".to_string());
+        }
+
+        let mut original_tsf_dll_path = None;
+        let mut original_tsf_dll_sha256 = None;
+        if tsf_dll_path.exists() {
+            let dst = backup_dir.join("tsuzuri_tsf.dll");
+            fs::copy(tsf_dll_path, &dst).map_err(|source| UpdateError::Io {
+                path: dst.clone(),
+                source,
+            })?;
+            let bytes = fs::read(&dst).map_err(|source| UpdateError::Io { path: dst, source })?;
+            let mut hasher = Sha256::new();
+            hasher.update(&bytes);
+            original_tsf_dll_sha256 = Some(hex_lower(&hasher.finalize()));
+            original_tsf_dll_path = Some(tsf_dll_path.to_path_buf());
+            backed_up_files.push("tsuzuri_tsf.dll".to_string());
         }
 
         Ok(Self {
             install_dir: install_dir.to_path_buf(),
             backup_dir: backup_dir.to_path_buf(),
             backed_up_files,
+            original_tsf_dll_path,
+            original_tsf_dll_sha256,
+            previous_version,
         })
     }
 
-    /// Restores all backed-up binaries back into `install_dir`.
+    /// Restores all backed-up binaries directly into `install_dir`.
     pub fn restore(&self) -> Result<Vec<PathBuf>, UpdateError> {
         let mut restored = Vec::new();
         for name in &self.backed_up_files {
             let src = self.backup_dir.join(name);
             if src.exists() {
-                let dst = self.install_dir.join(name);
+                let dst = if name == "tsuzuri_tsf.dll" {
+                    self.original_tsf_dll_path
+                        .clone()
+                        .unwrap_or_else(|| self.install_dir.join(name))
+                } else {
+                    self.install_dir.join(name)
+                };
                 fs::copy(&src, &dst).map_err(|source| UpdateError::Io {
                     path: dst.clone(),
                     source,
@@ -781,6 +829,123 @@ impl UpdateBackup {
         }
         Ok(restored)
     }
+
+    /// Restores the backed-up TSF DLL using `try_copy`, trying the original registered path
+    /// first and falling back to unused `tsuzuri_tsf-rollback-<n>.dll` names when the
+    /// original path is locked by another process (e.g. `explorer.exe` / `powershell.exe`).
+    pub fn restore_tsf_dll_with_fallback<F>(
+        &self,
+        mut try_copy: F,
+    ) -> Result<PathBuf, UpdateError>
+    where
+        F: FnMut(&Path, &Path) -> io::Result<()>,
+    {
+        let backup_tsf = self.backup_dir.join("tsuzuri_tsf.dll");
+        if !backup_tsf.exists() {
+            return Err(UpdateError::ApplyFailed(
+                "バックアップに tsuzuri_tsf.dll が存在しません".to_string(),
+            ));
+        }
+
+        let preferred = self
+            .original_tsf_dll_path
+            .clone()
+            .unwrap_or_else(|| self.install_dir.join("tsuzuri_tsf.dll"));
+
+        if try_copy(&backup_tsf, &preferred).is_ok() {
+            return Ok(preferred);
+        }
+
+        let mut last_err = None;
+        for n in 1..=99u32 {
+            let candidate = self
+                .install_dir
+                .join(format!("tsuzuri_tsf-rollback-{n}.dll"));
+            match try_copy(&backup_tsf, &candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(e) => last_err = Some((candidate, e)),
+            }
+        }
+
+        let (path, source) = last_err.unwrap_or_else(|| {
+            (
+                preferred,
+                io::Error::new(io::ErrorKind::Other, "failed to restore TSF DLL"),
+            )
+        });
+        Err(UpdateError::Io { path, source })
+    }
+}
+
+/// Complete post-install health observation including registered TSF DLL integrity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostInstallHealth<'a> {
+    pub expected_version: &'a str,
+    pub installed_version: Option<&'a str>,
+    pub installer_exit_code: i32,
+    pub new_app_launched_ok: bool,
+    pub registered_tsf_dll_path: Option<&'a str>,
+    pub inproc_server32_path: Option<&'a str>,
+    pub registered_tsf_dll_sha256: Option<&'a str>,
+    pub expected_tsf_dll_sha256: Option<&'a str>,
+}
+
+/// Evaluates full post-install health including installer exit code, version match,
+/// app launch stability, and registered TSF DLL existence / registration / SHA-256.
+pub fn evaluate_post_install_health_ex(h: &PostInstallHealth<'_>) -> RollbackDecision {
+    let base = evaluate_post_install_health(
+        h.expected_version,
+        h.installed_version,
+        h.installer_exit_code,
+        h.new_app_launched_ok,
+    );
+    if base != RollbackDecision::Success {
+        return base;
+    }
+
+    let Some(reg_path) = h.registered_tsf_dll_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return RollbackDecision::Rollback {
+            reason: "登録済み TSF DLL パスを確認できませんでした".to_string(),
+        };
+    };
+
+    let Some(actual_sha) = h
+        .registered_tsf_dll_sha256
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64)
+    else {
+        return RollbackDecision::Rollback {
+            reason: format!(
+                "登録済み TSF DLL の実ファイルまたは SHA-256 を確認できませんでした ({reg_path})"
+            ),
+        };
+    };
+
+    if let Some(inproc) = h.inproc_server32_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if !inproc.eq_ignore_ascii_case(reg_path) {
+            return RollbackDecision::Rollback {
+                reason: format!(
+                    "TSF DLL 登録パスが不一致です (TsfDll={reg_path}, InprocServer32={inproc})"
+                ),
+            };
+        }
+    }
+
+    if let Some(expected_sha) = h
+        .expected_tsf_dll_sha256
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        if actual_sha != expected_sha {
+            return RollbackDecision::Rollback {
+                reason: format!(
+                    "登録済み TSF DLL の SHA-256 が新版と一致しません (expected={expected_sha}, actual={actual_sha})"
+                ),
+            };
+        }
+    }
+
+    RollbackDecision::Success
 }
 
 /// Post-install verification verdict controlling whether to keep the new version or roll back.
@@ -1002,6 +1167,7 @@ mod tests {
             sha256: sha256_hex(bytes),
             size: bytes.len() as u64,
             signature: sign_b64(&sk, bytes),
+            tsf_dll_sha256: None,
         };
         verify_installer_file(&path, &good, &vk).expect("valid installer passes");
 
@@ -1158,6 +1324,89 @@ mod tests {
             fs::read(install_dir.join("tsuzuri_tsf.dll")).unwrap(),
             b"old-dll-v0.3.0"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn locked_tsf_dll_rollback_uses_fallback_name_and_health_checks_tsf_sha256() {
+        let root = unique_temp_dir("locked_tsf_rb");
+        let install_dir = root.join("install");
+        let backup_dir = root.join("backup");
+        fs::create_dir_all(&install_dir).unwrap();
+
+        let versioned_tsf = install_dir.join("tsuzuri_tsf-0.3.1.dll");
+        fs::write(install_dir.join("tsuzuri-win.exe"), b"old-exe-0.3.1").unwrap();
+        fs::write(&versioned_tsf, b"old-tsf-dll-0.3.1").unwrap();
+
+        let backup = UpdateBackup::create_with_context(
+            &install_dir,
+            &versioned_tsf,
+            Some("0.3.1".to_string()),
+            &backup_dir,
+        )
+        .expect("backup versioned tsf");
+        assert_eq!(backup.original_tsf_dll_path.as_deref(), Some(versioned_tsf.as_path()));
+        let expected_old_sha = sha256_hex(b"old-tsf-dll-0.3.1");
+        assert_eq!(
+            backup.original_tsf_dll_sha256.as_deref(),
+            Some(expected_old_sha.as_str())
+        );
+
+        // Simulate original path AND rollback-1 both locked; rollback-2 succeeds.
+        let locked_1 = install_dir.join("tsuzuri_tsf-rollback-1.dll");
+        let restored_path = backup
+            .restore_tsf_dll_with_fallback(|src, dst| {
+                if dst == versioned_tsf || dst == locked_1 {
+                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "file locked"))
+                } else {
+                    fs::copy(src, dst).map(|_| ())
+                }
+            })
+            .expect("fallback restore succeeds");
+        assert_eq!(
+            restored_path,
+            install_dir.join("tsuzuri_tsf-rollback-2.dll")
+        );
+        assert_eq!(fs::read(&restored_path).unwrap(), b"old-tsf-dll-0.3.1");
+
+        // Post-install health check verifies TSF DLL SHA-256 and InprocServer32 consistency.
+        let new_sha = sha256_hex(b"new-tsf-dll-0.3.2");
+        let ok_health = PostInstallHealth {
+            expected_version: "0.3.2",
+            installed_version: Some("0.3.2"),
+            installer_exit_code: 0,
+            new_app_launched_ok: true,
+            registered_tsf_dll_path: Some(r"C:\Program Files\Tsuzuri\tsuzuri_tsf-0.3.2.dll"),
+            inproc_server32_path: Some(r"C:\Program Files\Tsuzuri\tsuzuri_tsf-0.3.2.dll"),
+            registered_tsf_dll_sha256: Some(&new_sha),
+            expected_tsf_dll_sha256: Some(&new_sha),
+        };
+        assert_eq!(
+            evaluate_post_install_health_ex(&ok_health),
+            RollbackDecision::Success
+        );
+
+        let mut wrong_sha = ok_health.clone();
+        wrong_sha.registered_tsf_dll_sha256 = Some(&expected_old_sha);
+        assert!(matches!(
+            evaluate_post_install_health_ex(&wrong_sha),
+            RollbackDecision::Rollback { .. }
+        ));
+
+        let mut wrong_inproc = ok_health.clone();
+        wrong_inproc.inproc_server32_path = Some(r"C:\Program Files\Tsuzuri\tsuzuri_tsf.dll");
+        assert!(matches!(
+            evaluate_post_install_health_ex(&wrong_inproc),
+            RollbackDecision::Rollback { .. }
+        ));
+
+        let mut missing_sha = ok_health.clone();
+        missing_sha.registered_tsf_dll_sha256 = None;
+        assert!(matches!(
+            evaluate_post_install_health_ex(&missing_sha),
+            RollbackDecision::Rollback { .. }
+        ));
 
         let _ = fs::remove_dir_all(&root);
     }

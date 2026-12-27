@@ -563,6 +563,87 @@ impl RomajiLattice {
             suspicious,
         }
     }
+
+    /// Returns the character index in `raw_input` where the final decoded kana
+    /// segment starts along the optimal DP path (used by Converting-phase Backspace
+    /// so pressing Backspace once deletes one kana syllable, e.g. `nihongo` -> `nihon`).
+    pub fn last_segment_start_char_idx(raw_input: &str) -> usize {
+        let normalized = normalize_romaji_input(raw_input);
+        if normalized.is_empty() {
+            return 0;
+        }
+        let idx = lattice_index();
+        let chars: Vec<char> = normalized.chars().collect();
+        let n = chars.len();
+        let ascii: Vec<u8> = chars
+            .iter()
+            .map(|&c| if c.is_ascii() { c as u8 } else { 0 })
+            .collect();
+
+        let mut dp: Vec<[BeamEntry; BEAM_K]> = vec![[BeamEntry::EMPTY; BEAM_K]; n + 1];
+        dp[0][0] = BeamEntry {
+            cost_tenths: 0,
+            tie_score: 0,
+            prev_pos: 0,
+            prev_rank: 0,
+            emitted_non_empty: false,
+            emit: EmitKind::StaticPair(KANA_EMPTY_ID, KANA_EMPTY_ID),
+        };
+        let mut edges: Vec<Edge> = Vec::with_capacity(48);
+
+        for i in 0..n {
+            if dp[i][0].cost_tenths == INF_COST {
+                continue;
+            }
+            edges.clear();
+            collect_edges(idx, &chars, &ascii, i, &mut edges);
+            let active = dp[i];
+            for (rank, entry) in active.iter().enumerate() {
+                if entry.cost_tenths == INF_COST {
+                    break;
+                }
+                for &edge in &edges {
+                    let next_pos = edge.next_pos as usize;
+                    let new_cost = entry.cost_tenths.saturating_add(edge.cost_delta);
+                    let new_tie = entry.tie_score.saturating_add(edge.tie_break as u32);
+                    let new_non_empty = entry.emitted_non_empty || emit_is_non_empty(edge.emit);
+                    if next_pos == n && !new_non_empty {
+                        continue;
+                    }
+                    push_beam(
+                        &mut dp[next_pos],
+                        BeamEntry {
+                            cost_tenths: new_cost,
+                            tie_score: new_tie,
+                            prev_pos: i as u16,
+                            prev_rank: rank as u8,
+                            emitted_non_empty: new_non_empty,
+                            emit: edge.emit,
+                        },
+                    );
+                }
+            }
+        }
+
+        // Walk back from dp[n][0] skipping any trailing empty (deleted-typo) edges
+        // until we step across the last non-empty emitted kana segment.
+        let mut cur_pos = n;
+        let mut cur_rank = 0usize;
+        if dp[n][0].cost_tenths == INF_COST {
+            return n.saturating_sub(1);
+        }
+        while cur_pos > 0 {
+            let node = dp[cur_pos][cur_rank];
+            let prev = node.prev_pos as usize;
+            let prev_rank = node.prev_rank as usize;
+            if emit_is_non_empty(node.emit) {
+                return prev;
+            }
+            cur_pos = prev;
+            cur_rank = prev_rank;
+        }
+        0
+    }
 }
 
 fn collect_edges(
@@ -877,6 +958,29 @@ impl RomajiConverter {
         self.raw_buffer.pop().is_some()
     }
 
+    /// Removes the trailing decoded kana segment (e.g. `"nihongo"` -> `"nihon"` -> `"にほん"`,
+    /// `"ka"` -> `""`). Falls back to popping a single character if needed.
+    pub fn backspace_kana(&mut self) -> bool {
+        if self.raw_buffer.is_empty() {
+            return false;
+        }
+        let target_char_len = RomajiLattice::last_segment_start_char_idx(&self.raw_buffer);
+        let current_char_len = self.raw_buffer.chars().count();
+        let keep_chars = if target_char_len < current_char_len {
+            target_char_len
+        } else {
+            current_char_len.saturating_sub(1)
+        };
+        let byte_idx = self
+            .raw_buffer
+            .char_indices()
+            .nth(keep_chars)
+            .map(|(idx, _)| idx)
+            .unwrap_or(self.raw_buffer.len());
+        self.raw_buffer.truncate(byte_idx);
+        true
+    }
+
     pub fn decode(&self) -> RomajiLatticeResult {
         RomajiLattice::decode(&self.raw_buffer)
     }
@@ -1128,6 +1232,33 @@ mod tests {
         let mixed = decode_romaji_lattice("nihongo_tesuto@2026:oku;");
         assert_eq!(mixed.best().hiragana, "にほんご_てすと@2026:おく;");
         assert_eq!(mixed.best_cost(), 0.0);
+    }
+
+    #[test]
+    fn backspace_kana_removes_one_decoded_kana_syllable() {
+        let mut conv = RomajiConverter::new();
+        conv.push_str("nihongo");
+        assert_eq!(conv.decode().best().hiragana, "にほんご");
+        assert!(conv.backspace_kana());
+        assert_eq!(conv.raw(), "nihon");
+        assert_eq!(conv.decode().best().hiragana, "にほん");
+
+        assert!(conv.backspace_kana());
+        assert_eq!(conv.raw(), "niho");
+        assert_eq!(conv.decode().best().hiragana, "にほ");
+
+        let mut single = RomajiConverter::new();
+        single.push_str("ka");
+        assert!(single.backspace_kana());
+        assert!(single.is_empty());
+
+        let mut youon = RomajiConverter::new();
+        youon.push_str("kyou");
+        assert!(youon.backspace_kana());
+        assert_eq!(youon.raw(), "kyo");
+        assert_eq!(youon.decode().best().hiragana, "きょ");
+        assert!(youon.backspace_kana());
+        assert!(youon.is_empty());
     }
 
     #[test]
