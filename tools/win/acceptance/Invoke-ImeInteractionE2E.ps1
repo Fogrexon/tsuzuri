@@ -303,23 +303,15 @@ function Has-TsuzuriPopup {
     return $false
 }
 function Enable-MsImeHiragana {
-    # MS-IME は en-US システムロケールのランナーでは英数モードで起動することがあるため、
-    # 編集コントロールの IMM コンテキストで「開く」＋「ネイティブ（ひらがな）」に設定する。
+    # MS-IME は en-US システムロケールのランナーでは英数モードで起動することがある。
+    # 編集コントロールが TSF 専用で ImmGetContext が NULL を返すため、IMM API ではなく
+    # 変換キー (VK_CONVERT 0x1C) を送って MS-IME をひらがな入力モードに切り替える。
     param($Np)
     $edit = [T14Native]::GetEditHwnd($Np.Hwnd)
-    if ($edit -eq [IntPtr]::Zero) { Diag 'MS-IME: edit hwnd not found'; return $false }
-    $himc = [T14Native]::ImmGetContext($edit)
-    if ($himc -eq [IntPtr]::Zero) { Diag 'MS-IME: ImmGetContext failed'; return $false }
-    try {
-        $openOk = [T14Native]::ImmSetOpenStatus($himc, $true)
-        $conv = 0x0001 -bor 0x0008   # IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE
-        $setOk = [T14Native]::ImmSetConversionStatus($himc, $conv, 0)
-        $c = 0; $sent = 0
-        [void][T14Native]::ImmGetConversionStatus($himc, [ref]$c, [ref]$sent)
-        $isOpen = [T14Native]::ImmGetOpenStatus($himc)
-        Diag ("MS-IME: edit=0x{0:X} openSet={1} convSet={2} open={3} conv=0x{4:X} hkl=0x{5:X}" -f $edit.ToInt64(), $openOk, $setOk, $isOpen, $c, [T14Native]::HklOfWindow($Np.Hwnd))
-        return [bool]$isOpen
-    } finally { [void][T14Native]::ImmReleaseContext($edit, $himc) }
+    $hkl = [T14Native]::HklOfWindow($Np.Hwnd)
+    Send-Tap -Vk 0x1C; Pump 200
+    Diag ("MS-IME: sent VK_CONVERT; edit=0x{0:X} hkl=0x{1:X}" -f $edit.ToInt64(), $hkl)
+    return $true
 }
 
 # ---------------------------------------------------------------------------
@@ -451,6 +443,66 @@ try {
             -Expected 'edit に 日本語、Tsuzuri 候補なし' -Actual ("edit=[" + $txt + "] popupDuring=$popupDuring")
     } catch { Add-Case -Id 'T-14-04' -Case 'MS-IME のみ' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
 
+    # TSF 経路は Tsuzuri TIP をアクティブにしてから（子プロセスのメモ帳が TIP を継承する）
+    Set-JaLanguageProfile -Tip $script:TsuzuriTip
+    Start-Sleep -Milliseconds 300
+
+    # =========================================================================
+    # TSF 経路の Backspace / フォーカス / 二重入力（2 つのメモ帳）
+    # =========================================================================
+    # T-15-03: TSF 変換中の Backspace
+    $np = New-Notepad
+    try {
+        Clear-Notepad -Np $np
+        Send-Text 'nihongo'; Pump 300
+        Send-Tap -Vk 0x20; Pump 300
+        Send-Tap -Vk 0x08; Pump 300
+        Send-Tap -Vk 0x0D -Modifiers @(0x10); Pump 800
+        $txt = [T14Native]::GetEditText($np.Hwnd)
+        Add-Check -Id 'T-15-03' -Case 'TSF: 変換中の Backspace で読みから 1 文字消え、ひらがな入力に戻る（nihongo+Space+Backspace+Shift+Enter → にほん）' `
+            -Pass ($txt -ceq 'にほん') -Expected 'にほん' -Actual ("edit=[" + $txt + "]")
+    } catch { Add-Case -Id 'T-15-03' -Case 'TSF: 変換中 Backspace' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
+
+    # T-15-04: TSF 確定後の Backspace
+    $np = New-Notepad
+    try {
+        Clear-Notepad -Np $np
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 700
+        $before = [T14Native]::GetEditText($np.Hwnd)
+        Send-Tap -Vk 0x08; Pump 400
+        $after = [T14Native]::GetEditText($np.Hwnd)
+        Add-Check -Id 'T-15-04' -Case 'TSF: 確定後の Backspace はアプリ側で 1 文字消える（日本語 → 日本）' `
+            -Pass (($before -ceq '日本語') -and ($after -ceq '日本')) `
+            -Expected 'before=日本語 / after=日本' -Actual ("before=[" + $before + "] after=[" + $after + "]")
+    } catch { Add-Case -Id 'T-15-04' -Case 'TSF: 確定後 Backspace' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
+
+    # T-16-02: TSF フォーカス変更（A 未確定 → B へ）
+    $npA = New-Notepad; $npB = New-Notepad
+    try {
+        [void](Focus-Window -Hwnd $npA.Hwnd); Pump 300
+        Send-Text 'ashita'; Pump 300           # A で未確定（あした と表示）
+        [void](Focus-Window -Hwnd $npB.Hwnd); Pump 300
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $bTxt = [T14Native]::GetEditText($npB.Hwnd)
+        $aTxt = [T14Native]::GetEditText($npA.Hwnd)
+        Add-Check -Id 'T-16-02' -Case 'TSF: A で未確定のまま B のメモ帳へフォーカス移動 → B に A の文が入らず、B では変換が継続できる（A: ashita 未確定 → B: nihongo+Enter → 日本語）' `
+            -Pass (($bTxt -ceq '日本語') -and ($bTxt -notmatch 'あした')) `
+            -Expected 'B=日本語（A の あした が混入しない）' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
+    } catch { Add-Case -Id 'T-16-02' -Case 'TSF: フォーカス変更' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $npA; Close-Notepad -Np $npB; Pump 300 }
+
+    # T-17-02: TSF 前のフォームの文章が二重に入らない
+    $npA = New-Notepad; $npB = New-Notepad
+    try {
+        [void](Focus-Window -Hwnd $npA.Hwnd); Pump 300
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $aTxt = [T14Native]::GetEditText($npA.Hwnd)
+        [void](Focus-Window -Hwnd $npB.Hwnd); Pump 300
+        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+        $bTxt = [T14Native]::GetEditText($npB.Hwnd)
+        Add-Check -Id 'T-17-02' -Case 'TSF: A で nihongo+Enter（日本語）→ B で nihongo+Enter → B は 日本語 のみ（前の文の混入・反復なし）' `
+            -Pass (($aTxt -ceq '日本語') -and ($bTxt -ceq '日本語')) `
+            -Expected 'A=日本語 / B=日本語（反復なし）' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
+    } catch { Add-Case -Id 'T-17-02' -Case 'TSF: 前のフォームの二重入力' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $npA; Close-Notepad -Np $npB; Pump 300 }
     # =========================================================================
     # T-15 / T-16 / T-17: 低レベルフック（2 欄エディタ）
     # =========================================================================
@@ -551,62 +603,7 @@ try {
     $script:Ime = $null
     Start-Sleep -Milliseconds 400
 
-    # =========================================================================
-    # TSF 経路の Backspace / フォーカス / 二重入力（2 つのメモ帳）
-    # =========================================================================
-    # T-15-03: TSF 変換中の Backspace
-    $np = New-Notepad
-    try {
-        Clear-Notepad -Np $np
-        Send-Text 'nihongo'; Pump 300
-        Send-Tap -Vk 0x20; Pump 300
-        Send-Tap -Vk 0x08; Pump 300
-        Send-Tap -Vk 0x0D -Modifiers @(0x10); Pump 800
-        $txt = [T14Native]::GetEditText($np.Hwnd)
-        Add-Check -Id 'T-15-03' -Case 'TSF: 変換中の Backspace で読みから 1 文字消え、ひらがな入力に戻る（nihongo+Space+Backspace+Shift+Enter → にほん）' `
-            -Pass ($txt -ceq 'にほん') -Expected 'にほん' -Actual ("edit=[" + $txt + "]")
-    } catch { Add-Case -Id 'T-15-03' -Case 'TSF: 変換中 Backspace' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
 
-    # T-15-04: TSF 確定後の Backspace
-    $np = New-Notepad
-    try {
-        Clear-Notepad -Np $np
-        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 700
-        $before = [T14Native]::GetEditText($np.Hwnd)
-        Send-Tap -Vk 0x08; Pump 400
-        $after = [T14Native]::GetEditText($np.Hwnd)
-        Add-Check -Id 'T-15-04' -Case 'TSF: 確定後の Backspace はアプリ側で 1 文字消える（日本語 → 日本）' `
-            -Pass (($before -ceq '日本語') -and ($after -ceq '日本')) `
-            -Expected 'before=日本語 / after=日本' -Actual ("before=[" + $before + "] after=[" + $after + "]")
-    } catch { Add-Case -Id 'T-15-04' -Case 'TSF: 確定後 Backspace' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
-
-    # T-16-02: TSF フォーカス変更（A 未確定 → B へ）
-    $npA = New-Notepad; $npB = New-Notepad
-    try {
-        [void](Focus-Window -Hwnd $npA.Hwnd); Pump 300
-        Send-Text 'ashita'; Pump 300           # A で未確定（あした と表示）
-        [void](Focus-Window -Hwnd $npB.Hwnd); Pump 300
-        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
-        $bTxt = [T14Native]::GetEditText($npB.Hwnd)
-        $aTxt = [T14Native]::GetEditText($npA.Hwnd)
-        Add-Check -Id 'T-16-02' -Case 'TSF: A で未確定のまま B のメモ帳へフォーカス移動 → B に A の文が入らず、B では変換が継続できる（A: ashita 未確定 → B: nihongo+Enter → 日本語）' `
-            -Pass (($bTxt -ceq '日本語') -and ($bTxt -notmatch 'あした')) `
-            -Expected 'B=日本語（A の あした が混入しない）' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
-    } catch { Add-Case -Id 'T-16-02' -Case 'TSF: フォーカス変更' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $npA; Close-Notepad -Np $npB; Pump 300 }
-
-    # T-17-02: TSF 前のフォームの文章が二重に入らない
-    $npA = New-Notepad; $npB = New-Notepad
-    try {
-        [void](Focus-Window -Hwnd $npA.Hwnd); Pump 300
-        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
-        $aTxt = [T14Native]::GetEditText($npA.Hwnd)
-        [void](Focus-Window -Hwnd $npB.Hwnd); Pump 300
-        Send-Text 'nihongo'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
-        $bTxt = [T14Native]::GetEditText($npB.Hwnd)
-        Add-Check -Id 'T-17-02' -Case 'TSF: A で nihongo+Enter（日本語）→ B で nihongo+Enter → B は 日本語 のみ（前の文の混入・反復なし）' `
-            -Pass (($aTxt -ceq '日本語') -and ($bTxt -ceq '日本語')) `
-            -Expected 'A=日本語 / B=日本語（反復なし）' -Actual ("A=[" + $aTxt + "] B=[" + $bTxt + "]")
-    } catch { Add-Case -Id 'T-17-02' -Case 'TSF: 前のフォームの二重入力' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $npA; Close-Notepad -Np $npB; Pump 300 }
 } finally {
     try { if ($script:Ime -and -not $script:Ime.HasExited) { Stop-Process -Id $script:Ime.Id -Force -ErrorAction SilentlyContinue } } catch { }
     try { if ($script:EditorForm) { $script:EditorForm.Close(); $script:EditorForm.Dispose() } } catch { }

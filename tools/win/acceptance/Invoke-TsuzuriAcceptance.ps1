@@ -615,17 +615,19 @@ $noConverted = ($script:Box.Text -notmatch '日本語|にほんご|nihongo')
 $actualText = ($script:Box.Text -replace "`r", '\r' -replace "`n", '\n')
 Add-Check -Id 'T-04' -Case 'Esc 2 回で入力破棄・変換後がアプリに残らない' -Pass ($emptyAfterDiscard -and $noConverted) -Expected '空（改行のみ可）' -Actual $actualText
 
-# Backspace で Converting → Composing に戻る
+# Backspace で Converting → Composing に戻る（読みから 1 かな削除。SPEC 5.3 / T-15 と同じ挙動）
 Reset-State
 Send-Text 'nihongo'
 Send-VkTap -Vk 0x20
 [void](Wait-StderrLiteral -Text '1:日本語 2:にほんご 3:ニホンゴ')
-Send-VkTap -Vk 0x08   # Backspace
-$backToComp = Wait-StderrMatch -Pattern '\[Tsuzuri:あ\] にほんご' -TimeoutMs 2000
-Add-Check -Id 'T-04' -Case '変換中の Backspace で構成中に戻る' -Pass $backToComp -Expected '[Tsuzuri:あ] にほんご' -Actual (Get-StderrChunk)
+Send-VkTap -Vk 0x08   # Backspace → 読み「にほんご」から 1 かな削除して「にほん」で Composing
+$backToComp = Wait-StderrMatch -Pattern '\[Tsuzuri:あ\] にほん(?!ご)' -TimeoutMs 2000
+Add-Check -Id 'T-04' -Case '変換中の Backspace で読みから 1 かな削除・構成中に戻る' -Pass $backToComp -Expected '[Tsuzuri:あ] にほん' -Actual (Get-StderrChunk)
+Send-Text 'go'        # 読みを「にほんご」に戻す
+Pump-Ms 150
 Send-VkTap -Vk 0x0D
 $reconv = Wait-Condition -Condition { $script:Box.Text -ceq '日本語' } -TimeoutMs 2000
-Add-Check -Id 'T-04' -Case 'Backspace 戻り後の Enter は再変換して確定' -Pass $reconv -Expected '日本語' -Actual $script:Box.Text
+Add-Check -Id 'T-04' -Case 'Backspace 後に読みを追加して Enter は再変換して確定' -Pass $reconv -Expected '日本語' -Actual $script:Box.Text
 
 # ---------------------------------------------------------------------------
 # T-05 Enter 確定でアプリに日本語が出る
