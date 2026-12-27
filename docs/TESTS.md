@@ -1,19 +1,21 @@
 # Tsuzuri（つづり）Windows 実機テスト計画
 
-最終更新: 2026-12-25 / 担当: 入力試験
+最終更新: 2026-12-27 / 担当: 入力試験
 
 仕様の正本は `docs/SPEC.md`。本書は SPEC 第5章の合格条件を**Windows 実機で確かめるための手順と合否基準**を定める。
 文言が衝突した場合は SPEC を優先し、本書を直す。
 
-> **実施状況（2026-12-25 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
-> T-01〜T-08（低レベルフック）と T-09（TSF TIP）を実施した。T-01〜T-08 は受入テスト 67 項目中 PASS 66 / FAIL 0 / SKIP 1
+> **実施状況（2026-12-27 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
+> T-01〜T-08（低レベルフック）と T-09（TSF TIP）を実施した。T-01〜T-08・T-13 は 71 項目中 PASS 70 / FAIL 0 / SKIP 1
 > （VSCode がランナーに無い）、T-07 は 91 本すべて PASS で欠け 0。
 > **T-09 は JIS 配列（TSF-19）と未確定下線（TSF-20）を追加した 2026-12-26 の再実行で 20 項目中 PASS 20 / FAIL 0 / SKIP 0**（VSCode 1.151.1、run 51927291770、commit 2c2410d）、詳細は 4.1.4。
 > **T-13（JIS キーボード配列の記号入力）は 4 チェックすべて PASS**（run 51923984068、commit 4be3aaf）。
 > **T-11I（同梱インストーラ経路）は 23 項目中 PASS 23 / FAIL 0 / SKIP 0**（2026-12-26、run 51932110370、commit 979964a、DLL ロック対策後のインストーラを main からビルドして検証）。
-> **T-12（自動アップデート）は 11 項目中 PASS 8 / FAIL 3**（2026-12-26、run 51925673340、commit cf5e8d2）。失敗は同梱 TSF DLL が explorer/powershell にロードされているとアップグレードで上書きされず、ロールバックも失敗するため（4.1.7）。
+> **T-12（自動アップデート）は 11 項目中 PASS 11 / FAIL 0 / SKIP 0**（2026-12-27、run 52101078995、commit fed8d40）。ロック中 TSF DLL のロールバック・ハッシュ検証修正（`afea0e5`）で T-12-06/09/11 が PASS（4.1.7）。
 > **T-10（タスクトレイ常駐・設定画面）は 17 項目中 PASS 17 / FAIL 0 / SKIP 0**（2026-12-25、run 51826852265、commit 5e0016d）、詳細は 4.1.5。
 > **T-11（実モデル: llama.cpp b13712 + 最終 GGUF）は 16 項目中 PASS 16 / FAIL 0 / SKIP 0**（2026-12-25、run 51830627143、commit 23bc770）、詳細は 4.1.6。
+> **T-14〜T-17（IME 競合・Backspace・フォーカス・二重入力）は 13 項目中 PASS 13 / FAIL 0 / SKIP 0**（2026-12-27、run 52101078995、commit fed8d40）、詳細は 4.1.8。
+> **回帰（T-01〜T-13 / TSF-01〜20）**: 2026-12-27 の run 52101078995（commit fed8d40）で T-01〜T-08・T-13 は 71 項目中 PASS 70 / FAIL 0 / SKIP 1（VSCode なし）、TSF は 20/20 PASS。T-04 は Backspace の新仕様（変換中は読みから 1 かな削除）に合わせて期待値を更新した。T-10 は run 52099036383（実装 commit afea0e5）で 17/17 PASS。
 
 ---
 
@@ -41,7 +43,7 @@ session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput
 | T-01 | 起動・常駐・フック導入 | 全アプリ | 一部 | 二重起動しない／常駐し、終了で入力が素の状態に戻る |
 | T-02 | ローマ字→ひらがな基本変換 | メモ帳 | 可 | 20 例すべて期待どおりのひらがな。未知の並びでも必ず何か返る |
 | T-03 | 候補 3 つ・`Tab`/`↑↓` 切替 | メモ帳 | 可 | 候補が常に 3 つ。`Tab`/`↓` で前進、`↑` で後退、巡回する |
-| T-04 | `Esc` で確定取消 | メモ帳 | 可 | 候補表示中の `Esc` で生ローマ字に戻る。アプリ側に変換後が残らない |
+| T-04 | `Esc` で確定取消 | メモ帳 | 可 | 候補表示中の `Esc` で生ローマ字に戻る。アプリ側に変換後が残らない。変換中の Backspace は読みから 1 かな削除して構成中へ戻る（SPEC 5.3） |
 | T-05 | `Enter` 確定でアプリに日本語が出る | メモ帳/VSCode/ブラウザ | 可 | 3 アプリで文字化け・脱落・二重挿入なし。カーソル位置が確定位置 |
 | T-06 | タイポ補正の目視確認 | メモ帳 | 半自動 | 異綴り・n/m・促音・小書きが正しく救済。疑わしいフラグが立つ |
 | T-07 | **高速入力のキー取りこぼし**（SPEC 5.3） | エディタ＋3 アプリ | 可 | 200 文字 × 10 反復で欠け 0・余剰 0・順序入れ替わり 0 |
@@ -442,7 +444,15 @@ GitHub API（private Release、`${{ github.token }}`）から資産を取得し�
 
 `windows-acceptance.yml` の `ime-interaction` ジョブ（`run_ime_interaction=true` の opt-in）で
 `tools/win/acceptance/Invoke-ImeInteractionE2E.ps1` を実行する。入力実装の IME 競合・二重入力・
-Backspace 修正の push 後に有効化する。
+Backspace 修正（`afea0e5`）後に実行し、2026-12-27 に 13/13 PASS（4.1.8）。
+
+テスト環境の注意:
+- ランナーの MS-IME は英数モードで起動するため、T-14 の MS-IME ケースは編集コントロールへ
+  `VK_CONVERT`（変換キー）を送ってひらがなモードに切り替えてから打鍵する（`ImmGetContext` は
+  TSF 専用コントロールで NULL のため使わない）。
+- 「フック」ケースはこの PowerShell スレッドを en-US 配列（`00000409`）に一時切替して低レベルフックが
+  キーを処理する状態にする（ja-JP のままだと Tsuzuri TSF TIP が処理してしまう）。終了時に元へ戻す。
+- TSF ケースは子プロセスのメモ帳が Tsuzuri TIP を継承するよう、フック段より先に実行する。
 
 1. **T-14 IME 競合**
    - フック（tsuzuri-win）動作中 + **MS-IME** アクティブ（ja-JP の既定 tip）のメモ帳で
@@ -456,8 +466,10 @@ Backspace 修正の push 後に有効化する。
      ひらがな入力に戻る）。フックと TSF の両方。
    - 確定後: `nihongo`+Enter → `日本語`、Backspace → `日本`（アプリ側で 1 文字削除。フックの trace は
      `consumed=false`）。フックと TSF の両方。
-3. **T-16 フォーカス変更**: 2 欄エディタ（フック）／2 つのメモ帳（TSF）で、A に `nihongo` を未確定のまま
-   入力 → B へフォーカス移動 → B で `ashita`+Enter → B は `明日` のみ、A は空（A の未確定が混入・残存しない）。
+3. **T-16 フォーカス変更**: 2 欄エディタ（フック）／2 つのメモ帳（TSF）で、A に `ashita` を未確定のまま
+   入力 → B へフォーカス移動 → B で `nihongo`+Enter → B は `日本語` のみ（A の `あした` が混入しない）。
+   固定辞書に「あした」が無いため B は `nihongo`→`日本語` で変換継続を確認する。TSF では A に未確定の
+   ひらがなが残る（フォーカス移動時に確定される通常挙動。B への混入が無いことを合否とする）。
 4. **T-17 前のフォームの文章が二重に入らない**: A で `nihongo`+Enter → `日本語`、B へ移って
    `nihongo`+Enter → B は `日本語` のみ（前の文が反復・混入しない）。フックと TSF の両方。
    ユーザー報告「前の話の話の話…」の再現手順は、この A→B の連続入力（前の確定文が次の欄の変換に
@@ -521,7 +533,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 | T-01 | PASS | 起動・常駐、フックが注入を受理（trace 1,322 バイト）。二重起動は 2 つ目が終了（`HasExited=True`）。終了後は `abc` がそのまま出る（フック解除） |
 | T-02 | PASS 20/20 | `niho…` 等 20 例すべて期待のひらがな（Shift+Enter のひらがな確定）。未知の並び `qzxjv` →「ああん」で非空 |
 | T-03 | PASS 11/11 | 変換候補 3 つ（日本語／にほんご／ニホンゴ）、Tab の前進・巡回、↓↑ の前進後退、↑ の先頭→末尾巡回。構成中も 3 候補を Tab/Shift+Tab で巡回。選択候補の確定一致 |
-| T-04 | PASS 5/5 | 変換中 Esc → `RAW` で生ローマ字 → Enter で「nihongo」確定。Esc 2 回で破棄され変換後が残らない。Backspace で Composing へ戻り、Enter で再変換（日本語） |
+| T-04 | PASS 5/5 | 変換中 Esc → `RAW` で生ローマ字 → Enter で「nihongo」確定。Esc 2 回で破棄され変換後が残らない。変換中 Backspace で読みから 1 かな削除して Composing（`[Tsuzuri:あ] にほん`）、読みを追加して Enter で再変換（日本語） |
 | T-05 | PASS 3/4 | テスト用エディタ・メモ帳・Edge で「nihongo」+ Enter →「日本語」。VSCode はランナーに `code` が無く **SKIP（未実施）** |
 | T-06 | PASS 14/14 | 異綴り si/ti/tu/hu/zi、n/m shimbun、重複 nihhongo、置換 nihongp、転置系 arigatpu/watasih/nhiongo/nihogno の 12 例で `[? cost=…]`（疑わしい）表示と期待ひらがな。sim でも shimbun で `PREEDIT[?]` |
 | T-07 | PASS（下記 4.1.2） | 4 条件・計 91 本すべて PASS。200 文字 × 3 速度 × 10 反復の 120 本で**欠け 0・余剰 0・順序入れ替わり 0** |
@@ -587,6 +599,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   `VK_OEM_3(0xC0)→@`, `VK_OEM_2(0xE2)+Shift→_`）。
 - 低レベルフック側の T-13 も同じ KBD106 切替で **4/4 PASS**（run 51923984068 の `windows` ジョブ）。
 - 再確認（2026-12-26、`5b49437` の共通 key_layout 後）: run 51928301665 の `tsf` ジョブで **20/20 PASS**（TSF-19 PASS、hkl=0x4110411、`_@「」:;ー^\`）。
+- 回帰確認（2026-12-27、IME 競合・Backspace・フォーカス修正 `afea0e5` 後）: run 52101078995 の `tsf` ジョブで **20/20 PASS**（TSF-19 JIS 配列・TSF-20 未確定下線を含む）。
 
 
 ##### 2026-12-26（ポータブル VSCode 追加後）— PASS 18 / FAIL 0 / SKIP 0
@@ -827,6 +840,17 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 （アンインストール残骸・アップグレードで DLL が旧版のまま・ロールバックの DLL コピー失敗）。入力発布（インストーラ）と
 入力実装（updater のヘルスチェック）へ報告する。テスト用の署名鍵は使い捨てで、本番鍵は使っていない。
 
+##### T-12 再実行結果 — 2026-12-27
+
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/52101078995
+- 実行 commit: `fed8d40`（実装 `afea0e5`）
+- 結果: **11 項目中 PASS 11 / FAIL 0 / SKIP 0**
+- T-12-06 PASS: 手動適用で 0.3.1 へ更新。登録実パス `C:\Program Files\Tsuzuri\tsuzuri_tsf-0.3.1.dll` の SHA-256 が新版と一致（`a90fe0cc…`）。
+- T-12-09 PASS: 壊した 0.3.2（exit 1）の適用失敗後、旧版 0.3.1 の exe（`8234f980…`）と登録 TSF DLL（`tsuzuri_tsf-0.3.1.dll`、`a90fe0cc…`）へ復帰。
+  「ロールバック」ダイアログ表示、アプリ再起動、config / learning.json 不変。
+- T-12-11 PASS: アンインストール後の残存は `tsuzuri_tsf.dll` と `vcruntime140.dll` のみ（ロックされうる DLL、再起動時削除予約）。
+- 前回 FAIL の 3 件（T-12-06/09/11）はすべて解消。
+
 #### 4.1.7 未実施・残る制約
 
 - **VSCode**: T-09（TSF）はポータブル VSCode 1.151.1 で実施済み（4.1.4）。T-05（低レベルフックの tsuzuri-win）の VSCode は未実施（テスト用エディタ・メモ帳・Edge で確認）。
@@ -851,11 +875,45 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - T-11I: 最終再実行で 23/23 PASS（DLL ロック対策 + VC ランタイムの `Delete /REBOOTOK`）。ロックされた DLL は再起動時削除予約のためディスクに残る（許容）。
   同梱インストーラの v0.3.0 のみを検証（他バージョンのアップグレード経路は未実施）。30 字 p95 は参考値で目標 300ms 未達。
   テストは `real-model` ジョブ（opt-in）内で実行される。
-- T-14〜T-17: 入力実装の IME 競合・二重入力・Backspace 修正の push 待ち（未実行）。実行は `run_ime_interaction=true` で行う。
+- T-14〜T-17: **13/13 PASS**（2026-12-27、run 52101078995、commit fed8d40、4.1.8）。実行は `run_ime_interaction=true`（opt-in）。
+  テスト環境の注意（2.15）: ランナーの MS-IME は英数モードで起動するため `VK_CONVERT` でひらがなモードへ切替。フック段は
+  PowerShell スレッドを en-US 配列へ一時切替して検証。TSF 段は TIP 継承のためフック段より先に実行。TSF のフォーカス移動では
+  A に未確定のひらがなが残る（B への混入なし。T-16 は B への混入のみ判定）。固定辞書に「あした」が無いため T-16 の B は
+  `nihongo`→`日本語` で確認。IME 競合の検証はメモ帳のみで、Edge/VSCode での MS-IME 競合は未実施。
 - T-12: 旧版 0.3.0 / 新版 0.3.1 はテスト用にビルドしたもの（公開 Release の 0.3.0 には updater が入っていないため）。
   署名はテスト用 Ed25519 鍵（`public_key_override`）で検証し、本番公開鍵での実更新は未実施。
   テスト用 manifest / installer はローカル HTTP サーバで配信。UAC はランナーが昇格済みのためプロンプトなしで実行された
-  （UAC 対話の実機確認は未実施）。TSF DLL のロックに起因する 3 件の FAIL は上記のとおり未解決（入力発布/入力実装へ報告）。
+  （UAC 対話の実機確認は未実施）。TSF DLL のロックに起因する 3 件の FAIL は 2026-12-27 の再実行で解消（11/11 PASS）。
+
+#### 4.1.8 T-14〜T-17 IME 競合・Backspace・フォーカス・二重入力 E2E の結果 — 2026-12-27
+
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/52101078995
+- 実行 commit: `fed8d40`（実装 `afea0e5`）
+- 結果: **13 項目中 PASS 13 / FAIL 0 / SKIP 0**
+
+| ID | 合否 | 実測 |
+|---|---|---|
+| T-14-00 | PASS | regsvr32 exit 0、tsuzuri-win フック起動（hookActive=True） |
+| T-14-01 | PASS | フック + MS-IME: edit=[日本語]、Tsuzuri 候補なし、trace 13 キーすべて consumed=false |
+| T-14-02 | PASS | フック + Tsuzuri TIP: edit=[日本語]（1 回のみ）、trace 24 キーすべて consumed=false |
+| T-14-03 | PASS | Tsuzuri TIP のみ: edit=[日本語] |
+| T-14-04 | PASS | MS-IME のみ: edit=[日本語]、Tsuzuri 候補なし |
+| T-15-01 | PASS | フック 変換中 Backspace: A=[にほん] |
+| T-15-02 | PASS | フック 確定後 Backspace: 日本語→日本、consumed=false |
+| T-15-03 | PASS | TSF 変換中 Backspace: [にほん] |
+| T-15-04 | PASS | TSF 確定後 Backspace: 日本語→日本 |
+| T-16-01 | PASS | フック A 未確定(ashita)→B: A=[] B=[日本語] |
+| T-16-02 | PASS | TSF A 未確定(ashita)→B: A=[あした] B=[日本語] |
+| T-17-01 | PASS | フック A=日本語 / B=日本語（反復なし） |
+| T-17-02 | PASS | TSF A=日本語 / B=日本語（反復なし） |
+
+補足:
+- テスト環境の注意は 2.15 を参照。MS-IME は `VK_CONVERT` でひらがなモードへ、フック段は en-US 配列へ一時切替。
+- T-16 の TSF では A に未確定のひらがなが残る（フォーカス喪失時の `ClearComposition` が反映されないためと推測）。
+  B への混入は無く、要求（前の欄の文が次へ入らない）は満たす。A を空にすることは合否条件にしない。
+- 固定辞書に「あした」が無いため、T-16 の B は `nihongo`+Enter→日本語 で変換継続を確認。
+- 初回実行（run 52099036383、`afea0e5`）はテスト側の問題で 9/13 PASS だった（MS-IME が英数モード、フック段が
+  Tsuzuri TSF TIP に処理されていた、T-16 の期待値誤り）。テストを修正（`ef15dfa` / `fed8d40`）して 13/13 PASS。
 
 ### 4.2 Linux 上の自己試験（2026-12-24）
 

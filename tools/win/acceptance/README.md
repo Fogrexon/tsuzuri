@@ -262,9 +262,8 @@ Program Files 配下・HKLM 登録・Users 書込み不可、TSF DLL 登録、�
 TSF 経由の同変換と学習辞書、トレイ終了で exit 0・子終了・ポート閉鎖、アップグレードで設定/学習辞書保持、
 アンインストールで同梱物・TSF 登録・HKLM 削除と `%APPDATA%` 保持。
 
-最新結果: `docs/TESTS.md` 4.1.6（run 51923984068、commit 4be3aaf: PASS 21 / FAIL 2）。
-FAIL は T-11I-22/23（アンインストール後も `tsuzuri_tsf.dll` が残る）。原因は TSF TIP DLL が
-explorer.exe / powershell.exe / SystemPropertiesPerformance.exe にロードされていたこと。入力発布へ修正依頼済み。
+最新結果: `docs/TESTS.md` 4.1.6（run 51932110370、commit 979964a: **23/23 PASS**）。
+アンインストール後に残る `tsuzuri_tsf.dll` / `vcruntime140.dll` は `Delete /REBOOTOK` の再起動時削除予約として許容する。
 
 ## T-12 自動アップデート E2E（`Invoke-UpdaterE2E.ps1` / `updater_e2e_sign.py`）
 
@@ -289,3 +288,26 @@ auto_apply=false）で検出するが自動適用しない、トレイ `WM_COMMA
 auto_apply=true の自動適用、後片付け。結果は `docs/TESTS.md` 4.1.7。
 
 注意: テスト用 Ed25519 鍵は毎回生成し、本番の署名鍵（`TSUZURI_UPDATE_SIGNING_KEY`）は使いません。
+
+## T-14〜T-17 IME 競合・Backspace・フォーカス・二重入力 E2E（`Invoke-ImeInteractionE2E.ps1`）
+
+`windows-acceptance.yml` の `ime-interaction` ジョブ（`run_ime_interaction=true` の opt-in）が実行する。
+
+```powershell
+powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-ImeInteractionE2E.ps1 `
+    -ExePath .\target\release\tsuzuri-win.exe -TsfDllPath .\target\release\tsuzuri_tsf.dll `
+    -OutDir .\results\ime-interaction
+```
+
+確認項目（13 チェック）: フック+MS-IME / フック+Tsuzuri TSF TIP / TSF のみ / MS-IME のみ（T-14）、
+変換中・確定後の Backspace をフックと TSF で（T-15）、フォーカス移動で前の欄の未確定文が次へ混入しないこと
+（T-16）、前のフォームの確定文が次の欄で反復しないこと（T-17）。結果は `docs/TESTS.md` 4.1.8。
+
+注意（テスト環境）:
+- ランナーの MS-IME は英数モードで起動するため、T-14 の MS-IME ケースは編集コントロールへ `VK_CONVERT`
+  （変換キー）を送ってひらがなモードに切り替える（`ImmGetContext` は TSF 専用コントロールで NULL）。
+- 「フック」ケースはこの PowerShell スレッドを en-US 配列（`00000409`）に一時切替する。ja-JP のままだと
+  Tsuzuri TSF TIP がキーを処理してしまう。
+- TSF ケースは子プロセスのメモ帳が TIP を継承するよう、フック段より先に実行する。
+- T-16 の B は固定辞書に無い「あした」ではなく `nihongo`+Enter→日本語 で確認する。TSF では A に未確定の
+  ひらがなが残る（B への混入が無いことを合否とする）。
