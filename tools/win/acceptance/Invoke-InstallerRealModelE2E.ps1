@@ -771,6 +771,20 @@ try {
             return [pscustomobject]@{ Ok = $ok; Text = [string]$script:EditorBox.Text; Ms = $swT.Elapsed.TotalMilliseconds }
         }
 
+        function Wait-EditorSettled {
+            param([int]$TimeoutMs = 25000, [int]$StableMs = 1500)
+            $swS = [System.Diagnostics.Stopwatch]::StartNew()
+            $lastS = [string]$script:EditorBox.Text
+            $stableS = $swS.ElapsedMilliseconds
+            while ($swS.ElapsedMilliseconds -lt $TimeoutMs) {
+                Pump-Ms 150
+                $curS = [string]$script:EditorBox.Text
+                if ($curS -cne $lastS) { $lastS = $curS; $stableS = $swS.ElapsedMilliseconds }
+                elseif (($swS.ElapsedMilliseconds - $stableS) -ge $StableMs -and $curS.Length -gt 0) { return $curS }
+            }
+            return [string]$script:EditorBox.Text
+        }
+
         $r1 = Invoke-EditorInput -Romaji 'nihongo' -Expected '日本語' -TimeoutMs 15000
         Diag ("nihongo elapsedMs=" + [Math]::Round($r1.Ms, 1) + " text=[" + $r1.Text + "]")
         Save-Screenshot -Name 'installer-converted.png'
@@ -819,12 +833,49 @@ try {
             -Actual ("ok={0}/{1} p50={2}ms p95={3}ms" -f $okCount, $Repeat, [Math]::Round($p50, 1), [Math]::Round($p95, 1))
 
         # -------------------------------------------------------------------
+        # T-18 連続文の非復唱（実モデル・同一入力欄・フォーカス移動なし）
+        # -------------------------------------------------------------------
+        $t18A = 'kyouhahiitenkidesune'        # 今日はいい天気ですね
+        $t18B = 'ashitahaamegafuruyoteidesu'   # 明日は雨が降る予定です
+        $t18HookA = ''; $t18HookB = ''; $t18HookCombined = ''; $t18HookCountA = 0; $t18HookMetricsUp = $false; $t18HookMetricsDetail = 'n/a'
+        try {
+            Reset-Editor
+            $t18M0 = Get-MetricsSnapshot -Url $script:MetricsUrl -SavePath (Join-Path $script:OutDir 'installer-t18-hook-metrics-before.txt')
+            Send-TextVk $t18A
+            Pump-Ms 200
+            Send-VkTap -Vk 0x0D
+            $t18HookA = Wait-EditorSettled -TimeoutMs 25000 -StableMs 1500
+            $t18M1 = Get-MetricsSnapshot -Url $script:MetricsUrl -SavePath (Join-Path $script:OutDir 'installer-t18-hook-metrics-afterA.txt')
+            Send-TextVk $t18B
+            Pump-Ms 200
+            Send-VkTap -Vk 0x0D
+            $t18HookCombined = Wait-EditorSettled -TimeoutMs 25000 -StableMs 1500
+            $t18M2 = Get-MetricsSnapshot -Url $script:MetricsUrl -SavePath (Join-Path $script:OutDir 'installer-t18-hook-metrics-afterB.txt')
+            if ($t18HookA.Length -gt 0) {
+                $t18HookCountA = ([regex]::Matches($t18HookCombined, [regex]::Escape($t18HookA))).Count
+                if ($t18HookCombined.StartsWith($t18HookA)) { $t18HookB = $t18HookCombined.Substring($t18HookA.Length) } else { $t18HookB = $t18HookCombined }
+            }
+            $t18HookMetricsUp = ($t18M0.Ok -and $t18M1.Ok -and $t18M2.Ok -and ($t18M1.PromptTokens -gt $t18M0.PromptTokens) -and ($t18M2.PromptTokens -gt $t18M1.PromptTokens))
+            if ($t18M0.Ok -and $t18M1.Ok -and $t18M2.Ok) { $t18HookMetricsDetail = "$($t18M0.PromptTokens) -> $($t18M1.PromptTokens) -> $($t18M2.PromptTokens)" }
+            Diag ("T-18-01 A=[" + $t18HookA + "] B=[" + $t18HookB + "] combined=[" + $t18HookCombined + "] countA=$t18HookCountA metricsUp=$t18HookMetricsUp")
+            Save-Screenshot -Name 'installer-t18-hook-consecutive.png'
+        } catch {
+            Diag ("T-18-01 exception: " + $_.Exception.Message)
+        }
+        Add-Check -Id 'T-18-01' -Case ("実モデル・フック: 同一入力欄で文A（$t18A）を確定 → 続けて文B（$t18B）を確定し、B に A の文が混入・復唱されない") `
+            -Pass (($t18HookA.Length -ge 4) -and ($t18HookB.Length -ge 4) -and ($t18HookCountA -eq 1) -and ($t18HookB -cne $t18HookA) -and $t18HookMetricsUp) `
+            -Expected 'A が全体で 1 回だけ（復唱なし）・B 部分が 4 文字以上・metrics が A/B で増加' `
+            -Actual ("A=[" + $t18HookA + "] B=[" + $t18HookB + "] combined=[" + $t18HookCombined + "] countA=$t18HookCountA metricsUp=$t18HookMetricsUp") `
+            -Detail ("promptTokens=" + $t18HookMetricsDetail)
+
+        # -------------------------------------------------------------------
         # TSF（同梱 DLL + 生成設定。tsuzuri-win が起動しているので sidecar は 18080 で稼働中）
         # -------------------------------------------------------------------
         $tsfErr = ''
         $tsfLoadedPath = ''
         $tsfOk1 = $false; $tsfOut1 = ''; $tsfMs1 = 0.0
         $tsfOk2 = $false; $tsfOut2 = ''; $tsfMs2 = 0.0
+        $t18TsfA = ''; $t18TsfB = ''; $t18TsfCombined = ''; $t18TsfCountA = 0; $t18TsfMetricsUp = $false; $t18TsfMetricsDetail = 'n/a'
         $tsfM0 = $null; $tsfM1 = $null; $tsfM2 = $null
         try {
             try {
@@ -858,6 +909,19 @@ try {
                 Send-VkTap -Vk 0x2E; Pump-Ms 120
             }
             function Read-Notepad { return [T11INative]::GetEditText($np.MainWindowHandle) }
+            function Wait-NotepadSettled {
+                param([int]$TimeoutMs = 25000, [int]$StableMs = 1500)
+                $swS = [System.Diagnostics.Stopwatch]::StartNew()
+                $lastS = Read-Notepad
+                $stableS = $swS.ElapsedMilliseconds
+                while ($swS.ElapsedMilliseconds -lt $TimeoutMs) {
+                    Pump-Ms 150
+                    $curS = Read-Notepad
+                    if ($curS -cne $lastS) { $lastS = $curS; $stableS = $swS.ElapsedMilliseconds }
+                    elseif (($swS.ElapsedMilliseconds - $stableS) -ge $StableMs -and $curS.Length -gt 0) { return $curS }
+                }
+                return Read-Notepad
+            }
 
             Clear-Notepad
             [void](Focus-Window -Hwnd $np.MainWindowHandle)
@@ -892,6 +956,29 @@ try {
             $tsfOut2 = Read-Notepad; $tsfMs2 = $swTsf2.Elapsed.TotalMilliseconds
             Diag ("TSF ashita: ok=$tsfOk2 text=[$tsfOut2] ms=" + [Math]::Round($tsfMs2, 1))
             $tsfM2 = Get-MetricsSnapshot -Url $script:MetricsUrl -SavePath (Join-Path $script:OutDir 'installer-tsf-metrics-after2.txt')
+
+            # T-18-02: 同一メモ帳で文A→文B を連続確定（フォーカス移動・クリアなし）
+            Clear-Notepad
+            [void](Focus-Window -Hwnd $np.MainWindowHandle)
+            $t18TsfM0 = Get-MetricsSnapshot -Url $script:MetricsUrl -SavePath (Join-Path $script:OutDir 'installer-t18-tsf-metrics-before.txt')
+            Send-TextVk $t18A
+            Pump-Ms 300
+            Send-VkTap -Vk 0x0D
+            $t18TsfA = Wait-NotepadSettled -TimeoutMs 25000 -StableMs 1500
+            $t18TsfM1 = Get-MetricsSnapshot -Url $script:MetricsUrl -SavePath (Join-Path $script:OutDir 'installer-t18-tsf-metrics-afterA.txt')
+            Send-TextVk $t18B
+            Pump-Ms 300
+            Send-VkTap -Vk 0x0D
+            $t18TsfCombined = Wait-NotepadSettled -TimeoutMs 25000 -StableMs 1500
+            $t18TsfM2 = Get-MetricsSnapshot -Url $script:MetricsUrl -SavePath (Join-Path $script:OutDir 'installer-t18-tsf-metrics-afterB.txt')
+            if ($t18TsfA.Length -gt 0) {
+                $t18TsfCountA = ([regex]::Matches($t18TsfCombined, [regex]::Escape($t18TsfA))).Count
+                if ($t18TsfCombined.StartsWith($t18TsfA)) { $t18TsfB = $t18TsfCombined.Substring($t18TsfA.Length) } else { $t18TsfB = $t18TsfCombined }
+            }
+            $t18TsfMetricsUp = ($t18TsfM0.Ok -and $t18TsfM1.Ok -and $t18TsfM2.Ok -and ($t18TsfM1.PromptTokens -gt $t18TsfM0.PromptTokens) -and ($t18TsfM2.PromptTokens -gt $t18TsfM1.PromptTokens))
+            if ($t18TsfM0.Ok -and $t18TsfM1.Ok -and $t18TsfM2.Ok) { $t18TsfMetricsDetail = "$($t18TsfM0.PromptTokens) -> $($t18TsfM1.PromptTokens) -> $($t18TsfM2.PromptTokens)" }
+            Diag ("T-18-02 A=[" + $t18TsfA + "] B=[" + $t18TsfB + "] combined=[" + $t18TsfCombined + "] countA=$t18TsfCountA metricsUp=$t18TsfMetricsUp")
+            Save-Screenshot -Name 'installer-t18-tsf-consecutive.png'
         } catch {
             $tsfErr = $_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage
             Diag ("TSF stage exception: " + $tsfErr)
@@ -917,6 +1004,12 @@ try {
             -Pass $tsfMetricsUp `
             -Expected 'TSF の 2 回の変換で prompt_tokens_total が単調増加' `
             -Actual ("metricsSeen=$tsfMetricsSeen promptTokens=" + $(if ($tsfMetricsSeen) { "$($tsfM0.PromptTokens) -> $($tsfM1.PromptTokens) -> $($tsfM2.PromptTokens)" } else { 'n/a' }))
+
+        Add-Check -Id 'T-18-02' -Case ("実モデル・TSF: 同一メモ帳で文A（$t18A）を確定 → 続けて文B（$t18B）を確定し、B に A の文が混入・復唱されない") `
+            -Pass (($t18TsfA.Length -ge 4) -and ($t18TsfB.Length -ge 4) -and ($t18TsfCountA -eq 1) -and ($t18TsfB -cne $t18TsfA) -and $t18TsfMetricsUp) `
+            -Expected 'A が全体で 1 回だけ（復唱なし）・B 部分が 4 文字以上・metrics が A/B で増加' `
+            -Actual ("A=[" + $t18TsfA + "] B=[" + $t18TsfB + "] combined=[" + $t18TsfCombined + "] countA=$t18TsfCountA metricsUp=$t18TsfMetricsUp") `
+            -Detail ("promptTokens=" + $t18TsfMetricsDetail)
 
         # TSF の学習辞書
         $tsfLearnOk = $false; $tsfLearnDetail = ''
