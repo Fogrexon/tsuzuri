@@ -170,6 +170,7 @@ cargo check --workspace --target x86_64-pc-windows-gnu
    - `Tab` / `↑` / `↓`: 候補切替（`Composing` 中は重み付き格子 DP の3候補切替、`Converting` 中は変換候補切替）
    - `Space` / `変換`: 変換開始・次候補へ移動
    - `Enter`: 変換して確定（`Composing` 時、`Shift+Enter` または `無変換` でひらがなのまま確定）
+   - `Backspace`: 入力中・変換中いずれも 1 文字削除（変換中は読みから 1 かな削除して入力中へ戻り、空になれば未入力へ。確定後はアプリへ素通し）
    - `Esc`: 確定取消・生ローマ字へ戻す（もう一度 `Esc` で入力破棄）
    - コンソールで `Ctrl+C`: フックを解除して終了
 
@@ -304,9 +305,11 @@ Release の単体資産としても添付します（`model_download_url` の直
   `packaging/updater/ed25519-public-key.txt` をコンパイル時埋め込みとし、起動時（非同期）・
   24 時間ごと・トレイメニュー「更新を確認...」・設定画面から `latest.json` と `latest.json.sig`
   を取得→署名検証→インストーラ DL→`size` / `sha256` / `signature` 検証→既存 `tsuzuri-win.exe` /
-  `tsuzuri_tsf.dll` を `%LOCALAPPDATA%\tsuzuri\update-backup\` へ退避→一時ヘルパー経由で
-  UAC 昇格 `/S` 実行→版確認・再起動（失敗時は旧版へロールバックし明示エラー表示、`%APPDATA%\tsuzuri`
-  の設定・学習辞書は保持）を行います。
+  `tsuzuri-win.exe` / 登録中 TSF DLL（`HKLM\Software\Tsuzuri\TsfDll` で実パス解決）を
+  `%LOCALAPPDATA%\tsuzuri\update-backup\` へ退避→一時ヘルパー経由で UAC 昇格 `/S` 実行→
+  版・起動・登録 TSF DLL（存在・`InprocServer32`・SHA-256）確認→再起動（失敗時はロック中 DLL
+  にも対応した別名退避 `tsuzuri_tsf-rollback-<n>.dll` を含め旧版へロールバック＋`TsfDll` 更新し
+  明示エラー表示、`%APPDATA%\tsuzuri` の設定・学習辞書は保持）を行います。
 - `tsuzuri.toml` の `[update]` 設定例:
 
 ```toml
@@ -320,7 +323,7 @@ check_interval_hours = 24
 
 ## 現状の制限・未実装事項
 
-- **低レベルフックの制限（SPEC §9 参照）**: `tsuzuri-win` は管理者権限アプリ（UIPI）・一部ゲーム/RDP/UAC 画面では動作せず、Chromium/Electron 等でキャレット座標が取れない場合はマウスカーソル付近へフォールバックします。
+- **低レベルフックの制限（SPEC §9 参照）**: `tsuzuri-win` は管理者権限アプリ（UIPI）・一部ゲーム/RDP/UAC 画面では動作せず、Chromium/Electron 等でキャレット座標が取れない場合はマウスカーソル付近へフォールバックします。前景ウィンドウで Tsuzuri TSF TIP または Microsoft IME 等の他 IME がアクティブな場合は自動で素通しし、ウィンドウ/入力欄フォーカス切替時は未確定状態と左文脈を破棄します。
 - **自動更新の実機 E2E 未実施**: マニフェスト解析・Ed25519 署名検証・SHA-256 検証・SemVer 比較・ロールバック判定の Linux 単体テスト、公開 v0.3.0 `latest.json` / `latest.json.sig` に対する実署名検証、および Windows クロスビルドは通過済み。Windows 実機での UAC 昇格 `/S` 適用・再起動・ロールバック通し E2E は未実施。
 - **TSF 側の未検証項目**: `crates/tsuzuri-tsf` には非アクティブ候補ポップアップ UI（`popup_win.rs`）および `ITfDisplayAttributeProvider`（未確定下線属性: Composing 点線 / Converting 太実線）を実装済み。`ITfDisplayAttributeProvider` の Windows 実機下線目視確認と、VSCode での TSF 自動化テスト（ランナー未導入）は未実施。
 - **タスクトレイ常駐・設定画面の制限**: T-10 自動 E2E は PASS 済み（設定保存後の即時ホットリロードは未実装で再起動反映）。

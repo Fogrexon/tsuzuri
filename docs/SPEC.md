@@ -53,6 +53,7 @@ Windows 用ローマ字→直接日本語入力ツール。Rust 製。リポジ�
 - 候補を**3つ**持つ。
 - 最良コスト > 0 のとき「疑わしい」フラグを立てる。
 - `Tab` / `↑↓` で候補切替、`Esc` で確定取消（生ローマ字に戻す）。
+- `Backspace`: 入力中（Composing）は直前のローマ字を 1 文字削除、変換中（Converting）は読み（ひらがな）を 1 文字削除して Composing へ戻り、空になれば Empty へ戻る。確定後（Empty）の Backspace はアプリへ素通しする。
 
 ### 3.4 モデルへの受け渡し
 
@@ -160,3 +161,4 @@ Phase 1 フロントエンド（`tsuzuri-win`：`SetWindowsHookExW(WH_KEYBOARD_L
 3. **フックタイムアウト（`LowLevelHooksTimeout`）**: コールバック処理が OS 規定のタイムアウトを超過すると、Windows が無警告で低レベルフックを解除する場合がある。変換処理のブロッキング時間や外部ネットワーク遅延の影響を受けやすい。
 4. **インライン未確定表示の不可**: 低レベルフックからは対象アプリのテキストバッファへ直接未確定文字列（下線付き preedit）を書き込めないため、Phase 1 ではキャレット付近の非アクティブ・ポップアップ候補ウィンドウで補う。インライン未確定編集・`ITfDisplayAttributeProvider` 対応は `tsuzuri-tsf` で行う。
 5. **キャレット座標の取得限界**: `GetGUIThreadInfo` の `rcCaret` を公開しないアプリ（Chromium 系・Electron 等）では、ポップアップ表示位置がマウスカーソル付近へのフォールバックとなる。
+6. **他 IME / TSF TIP との競合回避とフォーカス切替**: `tsuzuri-win` は前景ウィンドウで Tsuzuri TSF TIP または他 IME（Microsoft IME 等）が有効/オープンな場合はキーを素通しし、二重変換・バッティングを防ぐ。また前景ウィンドウまたはフォーカス中コントロールが変わった際は未確定入力と左文脈（`left_context`）を破棄し、前の入力欄の文字列が次の欄へ混入しないようにする（TSF 側も `OnSetFocus(FALSE)` / コンテキスト切替で同様に破棄する）。
