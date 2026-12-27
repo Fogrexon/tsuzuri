@@ -835,7 +835,7 @@ try {
         # -------------------------------------------------------------------
         # T-18 連続文の非復唱（実モデル・同一入力欄・フォーカス移動なし）
         # -------------------------------------------------------------------
-        $t18A = 'kyouhahiitenkidesune'        # 今日はいい天気ですね
+        $t18A = 'kyouhaiitenkidesune'        # 今日はいい天気ですね
         $t18B = 'ashitahaamegafuruyoteidesu'   # 明日は雨が降る予定です
         $t18HookA = ''; $t18HookB = ''; $t18HookCombined = ''; $t18HookCountA = 0; $t18HookMetricsUp = $false; $t18HookMetricsDetail = 'n/a'
         try {
