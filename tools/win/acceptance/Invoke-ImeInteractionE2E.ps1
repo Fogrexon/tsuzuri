@@ -649,6 +649,10 @@ try {
     $b.Multiline = $true; $b.AcceptsReturn = $false; $b.AcceptsTab = $false; $b.ScrollBars = 'Vertical'
     $b.SetBounds(10, 150, 860, 130); $b.TabIndex = 1
     [void]$form.Controls.Add($a); [void]$form.Controls.Add($b)
+    # WinForms TextBox は Ctrl+A の SelectAll を標準で処理しないため、テスト用エディタとして実装する
+    # （フックが Ctrl+A を素通しした場合にのみ KeyDown が届き、全選択される）。
+    $selectAllHandler = { param($s, $e) if ($e.Control -and ($e.KeyCode -eq [System.Windows.Forms.Keys]::A)) { $s.SelectAll(); $e.SuppressKeyPress = $true } }
+    $a.Add_KeyDown($selectAllHandler); $b.Add_KeyDown($selectAllHandler)
     $form.Show(); $form.Activate(); [void]$a.Focus(); Pump 300
     $script:EditorForm = $form; $script:BoxA = $a; $script:BoxB = $b
 
@@ -814,9 +818,6 @@ try {
         Add-Check -Id 'T-17-03' -Case 'フック: 外部削除（Ctrl+A+Delete）後に入力 → 日本語のみ（A の文が混ざらない）' `
             -Pass (($before -ceq '日本語') -and ($cleared -eq '') -and ($after -ceq '日本語')) `
             -Expected 'before=日本語 / 削除後=空 / 再入力後=日本語' -Actual ("before=[" + $before + "] selAfterCtrlA=$selAfterCtrlA cleared=[" + $cleared + "] selAfterDelete=$selAfterDelete after=[" + $after + "]")
-`
-            -Pass (($before -ceq '日本語') -and ($cleared -eq '') -and ($after -ceq '日本語')) `
-            -Expected 'before=日本語 / 削除後=空 / 再入力後=日本語' -Actual ("before=[" + $before + "] cleared=[" + $cleared + "] after=[" + $after + "]")
     } catch { Add-Case -Id 'T-17-03' -Case 'フック: 外部削除' -Status 'FAIL' -Detail ($_.Exception.Message) }
 
     try { $script:EditorForm.Close(); $script:EditorForm.Dispose() } catch { }
