@@ -1,3 +1,12 @@
+## v0.3.1 の変更点（2026-12-27）
+
+- **外部 IME / TSF との競合を防止**: TSF TIP や MS-IME が有効な間は、低レベルフックが入力を横取りせずパススルーします。
+- **二重入力・フォーカス移動の修正**: フォーカスやコンテキストが変わったら構成をリセットします。TSF 側もフォーカス喪失時に composition をクリアします。
+- **変換中の Backspace**: `Converting` 中はかなを 1 文字削除します（フォーカス変更でリセット）。
+- **TSF DLL のロック対策**: ロード中の `tsuzuri_tsf.dll` は別名（`tsuzuri_tsf-<version>.dll`）で配置して再登録し、再起動なしで新しく起動するアプリから新しい DLL を使います。登録実パスは `HKLM\Software\Tsuzuri\TsfDll` に記録。旧 DLL は再起動時に削除されます。アンインストール時はロックされた TSF DLL と VC ランタイム DLL を再起動時削除予約にします。
+- **自動更新を追加**: トレイ / 設定画面から Ed25519 署名付き `latest.json` を検証して更新を適用できます（自動確認・手動適用・ロールバック対応）。
+- **自動更新のロールバック修正**: TSF DLL の実パス解決、ロック時の別名退避（`tsuzuri_tsf-rollback-<n>.dll`）、`InprocServer32` / SHA-256 のヘルスチェックに対応しました。
+
 ## インストール（Windows 11 x64・管理者権限）
 
 1. [Releases](https://github.com/Fogrexon/tsuzuri/releases/latest) から
