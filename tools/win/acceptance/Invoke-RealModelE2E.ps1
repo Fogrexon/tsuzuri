@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   Tsuzuri の実モデル E2E テスト（T-11）。Windows 実機で llama-server.exe + 最終 GGUF を使う。

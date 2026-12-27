@@ -275,6 +275,8 @@ function Set-JaLanguageProfile {
     $new[0].InputMethodTips.Add($Tip)
     Set-WinUserLanguageList -LanguageList $new -Force
     Set-WinDefaultInputMethodOverride -InputTip $Tip
+    # 新しいウィンドウが切り替え後の TIP を継承するまで少し待つ（直後だと前の TIP を拾うことがある）
+    Start-Sleep -Milliseconds 600
 }
 function Wait-NotepadWindow {
     param($Proc, [int]$TimeoutSec = 12)
