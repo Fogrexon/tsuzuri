@@ -886,6 +886,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tsuzuri-core",
+ "windows",
  "windows-sys 0.59.0",
 ]
 

@@ -21,17 +21,22 @@ use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 
 use windows::core::{implement, Error, Interface, BSTR, GUID, HRESULT, PCWSTR, VARIANT};
 use windows::Win32::Foundation::{
-    BOOL, CLASS_E_CLASSNOTAVAILABLE, E_FAIL, E_INVALIDARG, E_NOINTERFACE, HINSTANCE, HMODULE,
-    LPARAM, RECT, S_FALSE, S_OK, WPARAM,
+    BOOL, CLASS_E_CLASSNOTAVAILABLE, CloseHandle, E_FAIL, E_INVALIDARG, E_NOINTERFACE, HANDLE,
+    HINSTANCE, HMODULE, INVALID_HANDLE_VALUE, LPARAM, RECT, S_FALSE, S_OK, WPARAM,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
 };
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::System::Memory::{
+    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
+    MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CLASSES_ROOT,
     KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, ToUnicodeEx, MAPVK_VK_TO_VSC, VK_CAPITAL,
     VK_CONTROL, VK_MENU, VK_SHIFT,
@@ -67,6 +72,72 @@ use crate::popup_win::TsfCandidatePopup;
 
 static DLL_REF_COUNT: AtomicU32 = AtomicU32::new(0);
 static DLL_MODULE: AtomicIsize = AtomicIsize::new(0);
+
+/// Named shared memory published by `tsuzuri_tsf.dll` (`[pid: u32, tid: u32]`) so
+/// `tsuzuri-win`'s low-level hook immediately knows when Tsuzuri's TSF TIP owns the
+/// foreground thread and passes keys through without double conversion.
+const TSF_ACTIVE_SHM_NAME: &str = "Local\\TsuzuriTsfActiveState";
+
+struct TsfActiveShm {
+    handle: HANDLE,
+    view: MEMORY_MAPPED_VIEW_ADDRESS,
+}
+
+impl TsfActiveShm {
+    fn open_or_create() -> Option<Self> {
+        let name_w = to_wide_null(TSF_ACTIVE_SHM_NAME);
+        let handle = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                8,
+                PCWSTR(name_w.as_ptr()),
+            )
+            .ok()?
+        };
+        let view = unsafe { MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, 8) };
+        if view.Value.is_null() {
+            let _ = unsafe { CloseHandle(handle) };
+            return None;
+        }
+        Some(Self { handle, view })
+    }
+
+    fn slots(&self) -> (&AtomicU32, &AtomicU32) {
+        unsafe {
+            let ptr = self.view.Value as *const AtomicU32;
+            (&*ptr, &*ptr.add(1))
+        }
+    }
+
+    fn mark_active(&self) {
+        let pid = unsafe { GetCurrentProcessId() };
+        let tid = unsafe { GetCurrentThreadId() };
+        let (pid_slot, tid_slot) = self.slots();
+        pid_slot.store(pid, Ordering::SeqCst);
+        tid_slot.store(tid, Ordering::SeqCst);
+    }
+
+    fn clear_if_owner(&self) {
+        let pid = unsafe { GetCurrentProcessId() };
+        let tid = unsafe { GetCurrentThreadId() };
+        let (pid_slot, tid_slot) = self.slots();
+        if pid_slot.load(Ordering::SeqCst) == pid && tid_slot.load(Ordering::SeqCst) == tid {
+            tid_slot.store(0, Ordering::SeqCst);
+            pid_slot.store(0, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for TsfActiveShm {
+    fn drop(&mut self) {
+        self.clear_if_owner();
+        let _ = unsafe { UnmapViewOfFile(self.view) };
+        let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -405,9 +476,12 @@ struct ActiveTipState {
     client_id: u32,
     core: TsfTipCore,
     composition: std::rc::Rc<RefCell<Option<ITfComposition>>>,
+    active_context: Option<ITfContext>,
+    active_context_ptr: usize,
     popup: Option<TsfCandidatePopup>,
     attr_atom_input: Option<u32>,
     attr_atom_converted: Option<u32>,
+    active_shm: Option<TsfActiveShm>,
 }
 
 impl ActiveTipState {
@@ -416,6 +490,80 @@ impl ActiveTipState {
             Some(TsfDisplayAttributeKind::Input) => self.attr_atom_input,
             Some(TsfDisplayAttributeKind::Converted) => self.attr_atom_converted,
             None => None,
+        }
+    }
+}
+
+impl TsuzuriTextService_Impl {
+    /// Synchronously (with async fallback) clears any active `ITfComposition` on `context`.
+    /// Callers MUST NOT hold `self.state` borrowed while calling this, because
+    /// `EndComposition` may invoke `OnCompositionTerminated` synchronously.
+    fn clear_composition_on_context(
+        &self,
+        context: &ITfContext,
+        client_id: u32,
+        comp_slot: std::rc::Rc<RefCell<Option<ITfComposition>>>,
+    ) {
+        if comp_slot.borrow().is_none() {
+            return;
+        }
+        let Ok(comp_sink) = (unsafe { self.cast::<ITfCompositionSink>() }) else {
+            return;
+        };
+        let edit_session: ITfEditSession = TsuzuriEditSession {
+            context: context.clone(),
+            composition_slot: std::rc::Rc::clone(&comp_slot),
+            composition_sink: comp_sink,
+            ops: vec![TsfEditOp::ClearComposition],
+            display_attr_atom: None,
+            caret_rect_out: std::rc::Rc::new(RefCell::new(None)),
+        }
+        .into();
+        let sync_res = unsafe {
+            context.RequestEditSession(client_id, &edit_session, TF_ES_SYNC | TF_ES_READWRITE)
+        };
+        if sync_res.is_err() {
+            let _ = unsafe {
+                context.RequestEditSession(client_id, &edit_session, TF_ES_READWRITE)
+            };
+        }
+    }
+
+    /// Detects switching between two `ITfContext`s on the same thread (e.g. moving from
+    /// one text field to another inside the same window/browser tab) and clears the old
+    /// field's uncommitted composition + `left_context`.
+    fn handle_context_switch_if_needed(&self, new_context: &ITfContext) {
+        let new_ptr = new_context.as_raw() as usize;
+        let pending_clear = {
+            let Ok(mut guard) = self.state.try_borrow_mut() else {
+                return;
+            };
+            let Some(active) = guard.as_mut() else {
+                return;
+            };
+            if let Some(ref shm) = active.active_shm {
+                shm.mark_active();
+            }
+            if active.active_context_ptr == 0 {
+                active.active_context = Some(new_context.clone());
+                active.active_context_ptr = new_ptr;
+                None
+            } else if active.active_context_ptr != new_ptr {
+                let old_ctx = active.active_context.take();
+                active.active_context = Some(new_context.clone());
+                active.active_context_ptr = new_ptr;
+                active.core.on_context_changed();
+                if let Some(ref popup) = active.popup {
+                    popup.hide();
+                }
+                old_ctx.map(|ctx| (ctx, active.client_id, std::rc::Rc::clone(&active.composition)))
+            } else {
+                None
+            }
+        };
+
+        if let Some((old_ctx, client_id, comp_slot)) = pending_clear {
+            self.clear_composition_on_context(&old_ctx, client_id, comp_slot);
         }
     }
 }
@@ -469,23 +617,40 @@ impl ITfTextInputProcessor_Impl for TsuzuriTextService_Impl {
 
         let popup = TsfCandidatePopup::create(DLL_MODULE.load(Ordering::SeqCst));
         let (attr_atom_input, attr_atom_converted) = register_display_attribute_atoms();
+        let active_shm = TsfActiveShm::open_or_create();
+        if let Some(ref shm) = active_shm {
+            shm.mark_active();
+        }
 
         *self.state.borrow_mut() = Some(ActiveTipState {
             thread_mgr,
             client_id: tid,
             core: TsfTipCore::from_default_config(),
             composition: std::rc::Rc::new(RefCell::new(None)),
+            active_context: None,
+            active_context_ptr: 0,
             popup,
             attr_atom_input,
             attr_atom_converted,
+            active_shm,
         });
         Ok(())
     }
 
     fn Deactivate(&self) -> windows::core::Result<()> {
-        if let Some(active) = self.state.borrow_mut().take() {
+        if let Some(mut active) = self.state.borrow_mut().take() {
+            if let Some(old_ctx) = active.active_context.take() {
+                self.clear_composition_on_context(
+                    &old_ctx,
+                    active.client_id,
+                    std::rc::Rc::clone(&active.composition),
+                );
+            }
             if let Some(ref popup) = active.popup {
                 popup.hide();
+            }
+            if let Some(ref shm) = active.active_shm {
+                shm.clear_if_owner();
             }
             if let Ok(keystroke_mgr) = active.thread_mgr.cast::<ITfKeystrokeMgr>() {
                 unsafe {
@@ -528,24 +693,55 @@ impl ITfDisplayAttributeProvider_Impl for TsuzuriTextService_Impl {
 
 impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
     fn OnSetFocus(&self, fforeground: BOOL) -> windows::core::Result<()> {
-        if !fforeground.as_bool() {
+        if fforeground.as_bool() {
             if let Ok(guard) = self.state.try_borrow() {
                 if let Some(active) = guard.as_ref() {
-                    if let Some(ref popup) = active.popup {
-                        popup.hide();
+                    if let Some(ref shm) = active.active_shm {
+                        shm.mark_active();
                     }
                 }
             }
+            return Ok(());
+        }
+
+        // Focus left this window/thread: hide popup, discard uncommitted composition,
+        // clear left_context, and clear active shared-memory state.
+        let pending_clear = {
+            if let Ok(mut guard) = self.state.try_borrow_mut() {
+                if let Some(active) = guard.as_mut() {
+                    if let Some(ref popup) = active.popup {
+                        popup.hide();
+                    }
+                    if let Some(ref shm) = active.active_shm {
+                        shm.clear_if_owner();
+                    }
+                    active.core.on_focus_lost();
+                    let old_ctx = active.active_context.take();
+                    active.active_context_ptr = 0;
+                    old_ctx.map(|ctx| (ctx, active.client_id, std::rc::Rc::clone(&active.composition)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some((old_ctx, client_id, comp_slot)) = pending_clear {
+            self.clear_composition_on_context(&old_ctx, client_id, comp_slot);
         }
         Ok(())
     }
 
     fn OnTestKeyDown(
         &self,
-        _pic: Option<&ITfContext>,
+        pic: Option<&ITfContext>,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> windows::core::Result<BOOL> {
+        if let Some(context) = pic {
+            self.handle_context_switch_if_needed(context);
+        }
         let guard = self.state.borrow();
         let Some(active) = guard.as_ref() else {
             return Ok(BOOL(0));
@@ -574,6 +770,8 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
         let Some(context) = pic else {
             return Ok(BOOL(0));
         };
+        self.handle_context_switch_if_needed(context);
+
         let Some(event) = translate_tsf_key(wparam, lparam) else {
             return Ok(BOOL(0));
         };

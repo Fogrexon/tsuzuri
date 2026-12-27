@@ -172,6 +172,19 @@ impl TsfTipCore {
     pub fn on_composition_terminated(&mut self) {
         self.session.reset_composition();
     }
+
+    /// Called when focus leaves the active window/thread (`ITfKeyEventSink::OnSetFocus(FALSE)`).
+    /// Discards uncommitted composition AND clears `left_context` so text from a previous
+    /// form never leaks into the next input field.
+    pub fn on_focus_lost(&mut self) -> bool {
+        self.session.reset_for_focus_change()
+    }
+
+    /// Called when the active `ITfContext` changes within the same thread (e.g. moving
+    /// between two text controls in the same window or browser tab).
+    pub fn on_context_changed(&mut self) -> bool {
+        self.session.reset_for_focus_change()
+    }
 }
 
 #[cfg(test)]
@@ -255,5 +268,83 @@ mod tests {
             })
             .unwrap();
         assert_eq!(ev_underscore.code, KeyCode::Char('_'));
+    }
+
+    #[test]
+    fn tsf_converting_backspace_deletes_one_kana_and_post_commit_backspace_passes_through() {
+        let session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        let mut tip = TsfTipCore::new(session);
+
+        // Type "nihongo"
+        for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E, 0x47, 0x4F] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            let (eaten, _) = tip.process_key(ev).unwrap();
+            assert!(eaten);
+        }
+        // Space -> Converting ("日本語")
+        let space = translate_tsf_vk(0x20, Modifiers::none()).unwrap();
+        let (eaten, ops) = tip.process_key(space).unwrap();
+        assert!(eaten);
+        assert_eq!(tip.session().phase(), ImePhase::Converting);
+        assert_eq!(ops, vec![TsfEditOp::SetComposition("日本語".to_string())]);
+
+        // Backspace in Converting -> deletes 1 kana ("ご") -> Composing ("にほん")
+        let bs = translate_tsf_vk(0x08, Modifiers::none()).unwrap();
+        assert!(tip.will_eat_key(bs));
+        let (eaten, ops) = tip.process_key(bs).unwrap();
+        assert!(eaten);
+        assert_eq!(tip.session().phase(), ImePhase::Composing);
+        assert_eq!(ops, vec![TsfEditOp::SetComposition("にほん".to_string())]);
+
+        // Shift+Enter -> commits hiragana "にほん"
+        let shift_enter = translate_tsf_vk(0x0D, Modifiers::shift()).unwrap();
+        let (eaten, ops) = tip.process_key(shift_enter).unwrap();
+        assert!(eaten);
+        assert_eq!(
+            ops,
+            vec![
+                TsfEditOp::CommitText("にほん".to_string()),
+                TsfEditOp::ClearComposition,
+            ]
+        );
+        assert_eq!(tip.session().phase(), ImePhase::Empty);
+
+        // Post-commit Backspace on Empty MUST pass through to the host app.
+        assert!(!tip.will_eat_key(bs));
+        let (eaten, ops) = tip.process_key(bs).unwrap();
+        assert!(!eaten);
+        assert!(ops.is_empty());
+    }
+
+    #[test]
+    fn tsf_focus_lost_and_context_change_discard_composition_and_left_context() {
+        let session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        let mut tip = TsfTipCore::new(session);
+
+        // Commit "日本語" so left_context is populated.
+        for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E, 0x47, 0x4F, 0x0D] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            let _ = tip.process_key(ev).unwrap();
+        }
+        assert!(!tip.session().left_context().is_empty());
+
+        // Start composing "にほん" in field A.
+        for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            let _ = tip.process_key(ev).unwrap();
+        }
+        assert_eq!(tip.session().phase(), ImePhase::Composing);
+
+        // Focus leaves window -> uncommitted composition & left_context cleared.
+        assert!(tip.on_focus_lost());
+        assert_eq!(tip.session().phase(), ImePhase::Empty);
+        assert!(tip.session().left_context().is_empty());
+
+        // Start composing again, then simulate switching ITfContext inside same thread.
+        let key_a = translate_tsf_vk(0x41, Modifiers::none()).unwrap();
+        let _ = tip.process_key(key_a).unwrap();
+        assert_eq!(tip.session().phase(), ImePhase::Composing);
+        assert!(tip.on_context_changed());
+        assert_eq!(tip.session().phase(), ImePhase::Empty);
     }
 }
