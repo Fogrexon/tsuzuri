@@ -255,14 +255,19 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-InstallerReal
     -SetupPath .\Tsuzuri-Setup-0.3.0.exe -OutDir .\results\real-model-installer
 ```
 
-確認項目（23）: インストーラ SHA-256、`/S` exit 0、同梱物一式・GGUF/llama-server の SHA-256、
+確認項目（25）: インストーラ SHA-256、`/S` exit 0、同梱物一式・GGUF/llama-server の SHA-256、
 Program Files 配下・HKLM 登録・Users 書込み不可、TSF DLL 登録、生成 `tsuzuri.toml` の全項目、
 `--config` なし起動で `LocalLlama`・`/health` 200・子 `llama-server.exe`（同梱モデル、`-t 4`）・`/v1/models`、
 `nihongo`→日本語、`ashita`→明日、`/metrics` 増加、反復 p50/p95、30 字サーバ応答 p50/p95（参考値）、
 TSF 経由の同変換と学習辞書、トレイ終了で exit 0・子終了・ポート閉鎖、アップグレードで設定/学習辞書保持、
-アンインストールで同梱物・TSF 登録・HKLM 削除と `%APPDATA%` 保持。
+アンインストールで同梱物・TSF 登録・HKLM 削除と `%APPDATA%` 保持、T-18 連続文の非復唱（フック・TSF）。
 
-最新結果: `docs/TESTS.md` 4.1.6（run 51932110370、commit 979964a: **23/23 PASS**）。
+T-18（連続文の非復唱）: 実モデルで同一入力欄・フォーカス移動なしに
+文A `kyouhaiitenkidesune`（今日はいい天気ですね）→ 文B `ashitahaamegafuruyoteidesu`（明日は雨が降る予定です）
+を連続確定し、全体テキストで A が 1 回だけ（復唱なし）・B 部分が 4 文字以上・`/metrics` が A/B で増加することを
+確認する（T-18-01 フック、T-18-02 TSF）。合否は「A が復唱されないこと」で、実測テキストを記録する。
+
+最新結果: `docs/TESTS.md` 4.1.6 / 4.1.9（run 52138398065、commit ea897e8: **25/25 PASS**、T-18-01/02 PASS）。
 アンインストール後に残る `tsuzuri_tsf.dll` / `vcruntime140.dll` は `Delete /REBOOTOK` の再起動時削除予約として許容する。
 
 ## T-12 自動アップデート E2E（`Invoke-UpdaterE2E.ps1` / `updater_e2e_sign.py`）
