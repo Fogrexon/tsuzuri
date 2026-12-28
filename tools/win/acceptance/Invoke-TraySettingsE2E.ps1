@@ -203,6 +203,33 @@ public class TraySettingsNative
         return outList.ToArray();
     }
 
+    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr hdc);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] public static extern bool GetTextExtentPoint32W(IntPtr hdc, string s, int c, out SIZE size);
+    [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int cx, cy; }
+
+    // コントロールのテキストがクライアント領域に収まるか（見切れていないか）を測る。
+    public static string TextFit(IntPtr ctrl)
+    {
+        string text = ControlText(ctrl);
+        IntPtr hfont = SendMessage(ctrl, 0x0031, IntPtr.Zero, IntPtr.Zero); // WM_GETFONT
+        IntPtr hdc = GetDC(ctrl);
+        RECT cr; GetClientRect(ctrl, out cr);
+        int cw = Math.Max(1, cr.Right - cr.Left), ch = Math.Max(1, cr.Bottom - cr.Top);
+        IntPtr old = IntPtr.Zero;
+        if (hfont != IntPtr.Zero) old = SelectObject(hdc, hfont);
+        SIZE sz;
+        GetTextExtentPoint32W(hdc, text, text.Length, out sz);
+        if (hfont != IntPtr.Zero) SelectObject(hdc, old);
+        ReleaseDC(ctrl, hdc);
+        int lineH = Math.Max(1, sz.cy);
+        int lines = Math.Max(1, (int)Math.Ceiling((double)sz.cx / cw));
+        bool fits = (sz.cx <= cw) || (lines * lineH <= ch);
+        return "text=" + sz.cx + "x" + sz.cy + " client=" + cw + "x" + ch + " lines=" + lines + " fits=" + fits;
+    }
+
     public static bool PostTrayRightClick(IntPtr trayHwnd)
     {
         return PostMessage(trayHwnd, WM_TRAY_ICON, IntPtr.Zero, (IntPtr)WM_RBUTTONUP);
@@ -572,6 +599,17 @@ Diag ("exe=" + $script:Exe + " commit=" + $env:GITHUB_SHA)
 Diag ("default_config=" + $script:DefaultConfigPath)
 Diag ("tray_config=" + $script:TrayConfigPath)
 
+$script:AppVersion = ''
+try {
+    $verOut = (& $script:Exe --version 2>&1 | Out-String).Trim()
+    Diag ("--version output=[" + $verOut + "]")
+    if ($verOut -match 'tsuzuri-win\s+(\d+\.\d+\.\d+)') { $script:AppVersion = $Matches[1] }
+} catch { Diag ("--version failed: " + $_) }
+if (-not $script:AppVersion) {
+    Write-Host 'T-10 ABORT: could not determine app version from --version (exit 2)'
+    exit 2
+}
+
 $existing = @(Get-Process -Name 'tsuzuri-win' -ErrorAction SilentlyContinue)
 if ($existing.Count -gt 0) {
     $ids = ($existing | ForEach-Object { $_.Id }) -join ','
@@ -620,16 +658,42 @@ if ($open1 -and $win1) {
 } else {
     Diag 'T-10-01 settings window not found'
 }
-Add-Check -Id 'T-10-01' -Case '--settings で設定ウィンドウが開く（クラス TsuzuriSettingsWindowClass / タイトル Tsuzuri 設定 / 可視）' `
-    -Pass ($open1 -and ($w1class -eq 'TsuzuriSettingsWindowClass') -and ($w1title -eq 'Tsuzuri 設定') -and $w1vis -and ($w1w -ge 600) -and ($w1h -ge 560)) `
-    -Expected '可視ウィンドウ 640x610 前後、タイトル Tsuzuri 設定' `
-    -Actual ("open=$open1 class=[$w1class] title=[$w1title] visible=$w1vis size=${w1w}x${w1h}")
+$expectedTitle1 = "Tsuzuri 設定 — v$($script:AppVersion)"
+$scr1 = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$win1Inside = ($open1 -and $win1 -and $win1.Left -ge 0 -and $win1.Top -ge 0 -and $win1.Right -le $scr1.Right -and $win1.Bottom -le $scr1.Bottom)
+Add-Check -Id 'T-10-01' -Case ("--settings で設定ウィンドウが開く（クラス TsuzuriSettingsWindowClass / タイトル Tsuzuri 設定 — v$($script:AppVersion) / 可視）") `
+    -Pass ($open1 -and ($w1class -eq 'TsuzuriSettingsWindowClass') -and ($w1title -eq $expectedTitle1) -and $w1vis -and ($w1w -ge 600) -and ($w1h -ge 560) -and $win1Inside) `
+    -Expected ("可視ウィンドウ 640x680 前後、タイトル [$expectedTitle1]、画面内") `
+    -Actual ("open=$open1 class=[$w1class] title=[$w1title] visible=$w1vis size=${w1w}x${w1h} inside=$win1Inside")
 
 if ($open1) {
     $c1 = Wait-SettingsControls -Hwnd $h1
     Diag ("T-10-01 controls: " + (Format-ControlsSummary $c1))
     $labels1 = Get-LabelTexts -Controls $c1
     Save-Screenshot -Name 't10-settings-default.png'
+
+    # --- T-10-18: 設定画面のバージョン表示（タイトル・ID=117・ID=116） ---
+    $expectedVerLabel = "バージョン: v$($script:AppVersion)"
+    $c117 = Get-ControlById -Controls $c1 -Id 117
+    $c116 = Get-ControlById -Controls $c1 -Id 116
+    $verTitleOk = ($w1title -eq $expectedTitle1)
+    $verLabelOk = ($null -ne $c117 -and $c117.Visible -and ($c117.Text -eq $expectedVerLabel))
+    $verStatusOk = ($null -ne $c116 -and $c116.Visible -and ($c116.Text -match ('現在: v' + [regex]::Escape($script:AppVersion))))
+    $fitOk = $true; $fitDetail = @()
+    foreach ($vc in @($c117, $c116)) {
+        if ($null -eq $vc) { $fitOk = $false; $fitDetail += 'missing'; continue }
+        $inside = ($vc.Left -ge $win1.Left -and $vc.Top -ge $win1.Top -and $vc.Right -le $win1.Right -and $vc.Bottom -le $win1.Bottom)
+        $fit = [TraySettingsNative]::TextFit($vc.Hwnd)
+        if (-not $inside -or ($fit -notmatch 'fits=True')) { $fitOk = $false }
+        $fitDetail += ("id=$($vc.Id) inside=$inside " + $fit)
+    }
+    $c117Text = if ($c117) { $c117.Text } else { 'missing' }
+    $c116Text = if ($c116) { $c116.Text } else { 'missing' }
+    Add-Check -Id 'T-10-18' -Case ("設定画面に現在版が表示される（タイトル・ID=117 [$expectedVerLabel]・ID=116 に 現在: v$($script:AppVersion)、画面内で見切れなし）") `
+        -Pass ($verTitleOk -and $verLabelOk -and $verStatusOk -and $fitOk) `
+        -Expected ("タイトル [$expectedTitle1] / 117 [$expectedVerLabel] / 116 に 現在: v$($script:AppVersion) / 各コントロールが画面内・fits=True") `
+        -Actual ("titleOk=$verTitleOk labelOk=$verLabelOk statusOk=$verStatusOk fitOk=$fitOk label=[" + $c117Text + "] status=[" + $c116Text + "]") `
+        -Detail ($fitDetail -join ' ;; ')
 
     # --- T-10-02: コントロール一式 ---
     $editIds = @(101, 102, 104, 106, 107, 108, 109, 110, 111)
@@ -960,6 +1024,29 @@ Add-Check -Id 'T-10-11' -Case 'トレイアイコンがシェルに登録され�
     -Expected 'Shell_NotifyIconGetRect = S_OK(0) で画面内の 1x1 以上の矩形' `
     -Actual ("info=[$iconInfo] hrOk=$iconHrOk rectOk=$iconRectOk")
 
+# --- T-10-19: トレイアイコンのツールチップ文字列（ベストエフォート。OS API で取得できなければ SKIP） ---
+$tipFound = $false; $tipText = ''; $tipDiag = ''
+if ($trayOpen -and ($iconInfo -match '^hr=0x00000000\|rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)$')) {
+    $tl = [int]$Matches[1]; $tt = [int]$Matches[2]; $tr = [int]$Matches[3]; $tb = [int]$Matches[4]
+    $tcx = [int](($tl + $tr) / 2); $tcy = [int](($tt + $tb) / 2)
+    [void][TraySettingsNative]::SetCursorPos($tcx, $tcy)
+    Start-Sleep -Milliseconds 1800
+    $allWins = [TraySettingsNative]::TopWindows(0)
+    foreach ($w in $allWins) {
+        if ($w.Class -eq 'tooltips_class32' -and $w.Visible -and $w.Title -match [regex]::Escape("Tsuzuri v$($script:AppVersion)")) { $tipFound = $true; $tipText = $w.Title }
+    }
+    $tipDiag = "cursor=($tcx,$tcy) found=$tipFound text=[$tipText]"
+    [void][TraySettingsNative]::SetCursorPos(10, 10)
+    Start-Sleep -Milliseconds 200
+} else { $tipDiag = "icon info not parsed: $iconInfo" }
+if ($tipFound) {
+    $tipExpected = "Tsuzuri v$($script:AppVersion) 日本語入力（右クリックで設定・更新・切替・終了）"
+    Add-Check -Id 'T-10-19' -Case ("トレイアイコンのツールチップにバージョンが含まれる（ホバーで tooltips_class32 から取得）") `
+        -Pass ($tipText -eq $tipExpected) -Expected $tipExpected -Actual ("tooltip=[" + $tipText + "]")
+} else {
+    Add-Case -Id 'T-10-19' -Case 'トレイアイコンのツールチップ文字列' -Status 'SKIP' -Detail ("OS API で取得できず（ホバー試行: " + $tipDiag + "）。文字列は settings_model.rs の単体試験で検証。")
+}
+
 # --- T-10-12: トレイメニューの表示と項目 ---
 $menuWin1 = $null; $menuItems1 = @{}; $menuOk1 = $false; $menuClose1 = $false; $menuDiag = ''
 if ($trayOpen) {
@@ -973,9 +1060,16 @@ if ($trayOpen) {
         $itemOk = ($menuItems1.ContainsKey(1001) -and ([string]$menuItems1[1001]) -eq '日本語入力を無効化（現在: あ）') -and
                   ($menuItems1.ContainsKey(1002) -and ([string]$menuItems1[1002]) -eq '設定を開く...') -and
                   ($menuItems1.ContainsKey(1004) -and ([string]$menuItems1[1004]) -eq '終了')
+        $verItemOk = $false; $verItemText = ''
+        foreach ($line in $rawItems1) {
+            if ($line -match '^\d+\|id=1000\|state=0x[0-9A-Fa-f]+\|grayed=True\|text=(.*)$') {
+                $verItemText = $Matches[1]
+                $verItemOk = ($verItemText -eq ("Tsuzuri v" + $script:AppVersion))
+            }
+        }
         $sepOk = $false
         foreach ($line in $rawItems1) { if ($line -match '\|id=0\|') { $sepOk = $true } }
-        $menuOk1 = ($itemOk -and $sepOk)
+        $menuOk1 = ($itemOk -and $sepOk -and $verItemOk)
         $menuClose1 = Close-TrayMenu -TrayHwnd $hTray -ProcId $p3.Proc.Id
         if (-not $menuClose1) { $script:LifecycleOk = $false }
     } else {
@@ -983,10 +1077,10 @@ if ($trayOpen) {
         if ($null -ne (Get-TrayMenuWindow -ProcId $p3.Proc.Id)) { $menuClose1 = Close-TrayMenu -TrayHwnd $hTray -ProcId $p3.Proc.Id }
     }
 }
-Add-Check -Id 'T-10-12' -Case 'トレイの右クリックでメニューが表示され、項目（モード切替・設定を開く・終了・区切り）が正しく、閉じられる' `
+Add-Check -Id 'T-10-12' -Case ("トレイの右クリックでメニューが表示され、先頭に無効なバージョン項目（id=1000 grayed=True / Tsuzuri v$($script:AppVersion)）と区切り、既存項目（モード切替・設定を開く・終了）が正しく、閉じられる") `
     -Pass ($trayOpen -and $menuOk1 -and $menuClose1) `
-    -Expected 'id=1001「日本語入力を無効化（現在: あ）」/ 1002「設定を開く...」/ 1004「終了」/ separator、Escape（必要なら外側クリック）で消える' `
-    -Actual ("menuFound=$(($null -ne $menuWin1)) itemsOk=$menuOk1 closed=$menuClose1") `
+    -Expected ("id=1000 grayed=True「Tsuzuri v$($script:AppVersion)」/ 1001「日本語入力を無効化（現在: あ）」/ 1002「設定を開く...」/ 1004「終了」/ separator、Escape で消える") `
+    -Actual ("menuFound=$(($null -ne $menuWin1)) itemsOk=$itemOk verItemOk=$verItemOk sepOk=$sepOk closed=$menuClose1 verItem=[$verItemText]") `
     -Detail $menuDiag
 
 # --- T-10-13: モード切替（あ↔DIRECT）がメニュー表示に反映 ---
