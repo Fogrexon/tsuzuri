@@ -15,7 +15,7 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
 
 use tracing::{debug, info, warn};
-use tsuzuri_core::{ImeMode, SidecarState};
+use tsuzuri_core::{ImeMode, SidecarState, CURRENT_APP_VERSION};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
@@ -29,13 +29,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 
+use crate::settings_model::{format_tray_tooltip, format_tray_version_menu_item};
 use crate::settings_ui::open_settings_window;
 use crate::updater_win::{Win32UpdateService, WM_APP_QUIT_FOR_UPDATE, WM_APP_UPDATE_NOTIFY};
 
 const WM_TRAY_ICON: u32 = WM_APP + 101;
 const TRAY_ICON_ID: u32 = 1;
 
-// Preserve existing menu command IDs (1001..1004) for T-10 acceptance test compatibility.
+// Preserve existing menu command IDs (1001..1006) for T-10/T-12 acceptance test compatibility.
+const MENU_VERSION_INFO: usize = 1000;
 const MENU_TOGGLE_IME: usize = 1001;
 const MENU_OPEN_SETTINGS: usize = 1002;
 const MENU_SIDECAR_INFO: usize = 1003;
@@ -107,11 +109,14 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         (m_str, sc, avail)
     });
 
+    let version_w = to_wide_null(&format_tray_version_menu_item(CURRENT_APP_VERSION));
     let toggle_w = to_wide_null(&mode_label);
     let settings_w = to_wide_null("設定を開く...");
     let check_upd_w = to_wide_null("更新を確認...");
     let exit_w = to_wide_null("終了");
 
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, MENU_VERSION_INFO, version_w.as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, MENU_TOGGLE_IME, toggle_w.as_ptr());
     AppendMenuW(menu, MF_STRING, MENU_OPEN_SETTINGS, settings_w.as_ptr());
     if let Some(ver) = available_ver {
@@ -302,8 +307,8 @@ impl Win32TrayIcon {
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             nid.uCallbackMessage = WM_TRAY_ICON;
             nid.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
-            let tip = "Tsuzuri 日本語入力（右クリックで設定・更新・切替・終了）";
-            for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
+            let tip = format_tray_tooltip(CURRENT_APP_VERSION);
+            for (dst, src) in nid.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
                 *dst = src;
             }
 

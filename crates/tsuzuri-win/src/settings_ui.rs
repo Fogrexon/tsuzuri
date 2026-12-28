@@ -16,8 +16,8 @@ use tracing::{error, info};
 use tsuzuri_core::{EnterBehavior, PromptFormat, TsuzuriConfig, CURRENT_APP_VERSION};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, DeleteObject, COLOR_BTNFACE, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
-    FF_DONTCARE, FW_NORMAL, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+    CreateFontW, DeleteObject, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DEFAULT_QUALITY, FF_DONTCARE, FW_BOLD, FW_NORMAL, OUT_DEFAULT_PRECIS,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -31,9 +31,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::settings_model::{
-    save_settings_form, SettingsFormData, RECOMMENDED_MODEL_HINT, REMOTE_PRIVACY_WARNING,
+    format_settings_version_label, format_settings_window_title, save_settings_form,
+    SettingsFormData, RECOMMENDED_MODEL_HINT, REMOTE_PRIVACY_WARNING,
 };
-use crate::updater_win::Win32UpdateService;
+use crate::updater_win::{Win32UpdateService, WM_APP_UPDATE_STATUS_REFRESH};
 
 const ID_ENDPOINT: i32 = 101;
 const ID_MODEL: i32 = 102;
@@ -51,6 +52,7 @@ const ID_ENTER_BEHAVIOR: i32 = 113;
 const ID_UPDATE_AUTO_CHECK: i32 = 114;
 const ID_UPDATE_AUTO_APPLY: i32 = 115;
 const ID_UPDATE_STATUS: i32 = 116;
+const ID_VERSION_LABEL: i32 = 117;
 const ID_SAVE_BTN: i32 = 201;
 const ID_CANCEL_BTN: i32 = 202;
 const ID_CHECK_UPDATE_BTN: i32 = 203;
@@ -63,6 +65,7 @@ struct SettingsDialogState {
     saved: bool,
     modal_loop: bool,
     font: *mut core::ffi::c_void,
+    bold_font: *mut core::ffi::c_void,
 }
 
 thread_local! {
@@ -221,6 +224,22 @@ unsafe extern "system" fn settings_wnd_proc(
                 return 0;
             }
         }
+        WM_APP_UPDATE_STATUS_REFRESH => {
+            let status_text = DIALOG_STATE.with(|cell| {
+                cell.try_borrow().ok().and_then(|g| {
+                    g.as_ref()
+                        .map(|st| st.updater.status_snapshot().summary_line(CURRENT_APP_VERSION))
+                })
+            });
+            if let Some(text) = status_text {
+                let status_ctrl = GetDlgItem(hwnd, ID_UPDATE_STATUS);
+                if !status_ctrl.is_null() {
+                    let w = to_wide_null(&text);
+                    let _ = SetWindowTextW(status_ctrl, w.as_ptr());
+                }
+            }
+            return 0;
+        }
         WM_CLOSE => {
             DestroyWindow(hwnd);
             return 0;
@@ -236,6 +255,9 @@ unsafe extern "system" fn settings_wnd_proc(
                     if let Some(st) = guard.take() {
                         if !st.font.is_null() {
                             DeleteObject(st.font);
+                        }
+                        if !st.bold_font.is_null() {
+                            DeleteObject(st.bold_font);
                         }
                         return st.modal_loop;
                     }
@@ -452,16 +474,33 @@ pub fn open_settings_window(
             font_name.as_ptr(),
         );
 
-        let title = to_wide_null("Tsuzuri 設定");
+        let bold_font = CreateFontW(
+            -16,
+            0,
+            0,
+            0,
+            FW_BOLD as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            DEFAULT_QUALITY as u32,
+            (DEFAULT_PITCH | FF_DONTCARE) as u32,
+            font_name.as_ptr(),
+        );
+
+        let title = to_wide_null(&format_settings_window_title(CURRENT_APP_VERSION));
         let hwnd = CreateWindowExW(
             0,
             cls_name.as_ptr(),
             title.as_ptr(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
             140,
-            60,
+            20,
             640,
-            715,
+            680,
             null_mut(),
             null_mut(),
             hinst,
@@ -471,10 +510,41 @@ pub fn open_settings_window(
             if !font.is_null() {
                 DeleteObject(font as _);
             }
+            if !bold_font.is_null() {
+                DeleteObject(bold_font as _);
+            }
             return false;
         }
 
-        let mut y = 14;
+        let mut y = 10;
+        let ver_cls = to_wide_null("STATIC");
+        let ver_txt = to_wide_null(&format_settings_version_label(CURRENT_APP_VERSION));
+        let ver_ctrl = CreateWindowExW(
+            0,
+            ver_cls.as_ptr(),
+            ver_txt.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            16,
+            y,
+            595,
+            22,
+            hwnd,
+            ID_VERSION_LABEL as isize as _,
+            hinst,
+            null(),
+        );
+        if !ver_ctrl.is_null() {
+            let f = if !bold_font.is_null() {
+                bold_font as WPARAM
+            } else {
+                font as WPARAM
+            };
+            if f != 0 {
+                SendMessageW(ver_ctrl, WM_SETFONT, f, 1);
+            }
+        }
+        y += 24;
+
         add_label(
             hwnd,
             hinst,
@@ -482,19 +552,19 @@ pub fn open_settings_window(
             16,
             y,
             595,
-            20,
+            18,
             &format!("保存先: {}", save_path.display()),
         );
-        y += 26;
+        y += 22;
 
         // Section 1: OpenAI-compatible Endpoint
         add_label(hwnd, hinst, font as _, 16, y, 200, 20, "エンドポイント URL:");
         add_edit(hwnd, hinst, font as _, ID_ENDPOINT, 190, y - 2, 420, 24, &form.endpoint, false);
-        y += 30;
+        y += 28;
 
         add_label(hwnd, hinst, font as _, 16, y, 200, 20, "モデル名:");
         add_edit(hwnd, hinst, font as _, ID_MODEL, 190, y - 2, 420, 24, &form.model, false);
-        y += 30;
+        y += 28;
 
         add_label(hwnd, hinst, font as _, 16, y, 200, 20, "プロンプト形式:");
         add_combo(
@@ -509,14 +579,14 @@ pub fn open_settings_window(
             &["chat (OpenAI互換)", "jinen_zenz (特殊トークン)"],
             if form.prompt_format == PromptFormat::JinenZenz { 1 } else { 0 },
         );
-        y += 30;
+        y += 28;
 
         add_label(hwnd, hinst, font as _, 16, y, 200, 20, "API キー (任意):");
         add_edit(hwnd, hinst, font as _, ID_API_KEY, 190, y - 2, 420, 24, &form.api_key, true);
-        y += 30;
+        y += 28;
 
         add_label(hwnd, hinst, font as _, 16, y, 595, 34, REMOTE_PRIVACY_WARNING);
-        y += 40;
+        y += 38;
 
         // Section 2: Local llama.cpp sidecar
         add_checkbox(
@@ -531,29 +601,29 @@ pub fn open_settings_window(
             "ローカル llama.cpp サイドカー自動管理を有効にする",
             form.sidecar_enabled,
         );
-        y += 28;
+        y += 26;
 
         add_label(hwnd, hinst, font as _, 16, y, 170, 20, "llama-server パス:");
         add_edit(hwnd, hinst, font as _, ID_SIDECAR_BIN, 190, y - 2, 420, 24, &form.sidecar_binary_path, false);
-        y += 30;
+        y += 28;
 
         add_label(hwnd, hinst, font as _, 16, y, 170, 20, "モデル GGUF パス:");
         add_edit(hwnd, hinst, font as _, ID_SIDECAR_MODEL_PATH, 190, y - 2, 420, 24, &form.sidecar_model_path, false);
-        y += 30;
+        y += 28;
 
         add_label(hwnd, hinst, font as _, 16, y, 170, 20, "モデル DL URL (任意):");
         add_edit(hwnd, hinst, font as _, ID_SIDECAR_MODEL_URL, 190, y - 2, 420, 24, &form.sidecar_model_url, false);
-        y += 30;
+        y += 28;
 
         add_label(hwnd, hinst, font as _, 16, y, 170, 20, "期待 SHA-256 (任意):");
         add_edit(hwnd, hinst, font as _, ID_SIDECAR_MODEL_SHA, 190, y - 2, 420, 24, &form.sidecar_model_sha256, false);
-        y += 30;
+        y += 28;
 
         add_label(hwnd, hinst, font as _, 16, y, 170, 20, "サイドカーポート:");
         add_edit(hwnd, hinst, font as _, ID_SIDECAR_PORT, 190, y - 2, 120, 24, &form.sidecar_port, false);
         add_label(hwnd, hinst, font as _, 325, y, 70, 20, "追加引数:");
         add_edit(hwnd, hinst, font as _, ID_SIDECAR_ARGS, 400, y - 2, 210, 24, &form.sidecar_extra_args, false);
-        y += 34;
+        y += 30;
 
         // Section 3: Learning & Enter behavior
         add_checkbox(
@@ -581,12 +651,12 @@ pub fn open_settings_window(
             &["convert_and_commit (変換確定)", "commit_hiragana (ひらがな確定)"],
             if form.enter_behavior == EnterBehavior::CommitHiragana { 1 } else { 0 },
         );
-        y += 32;
+        y += 28;
 
-        add_label(hwnd, hinst, font as _, 16, y, 595, 52, RECOMMENDED_MODEL_HINT);
-        y += 56;
+        add_label(hwnd, hinst, font as _, 16, y, 595, 48, RECOMMENDED_MODEL_HINT);
+        y += 52;
 
-        // Section 4: Auto-update
+        // Section 4: Auto-update (full-width 2-line status so current & latest versions never clip)
         add_checkbox(
             hwnd,
             hinst,
@@ -611,7 +681,7 @@ pub fn open_settings_window(
             "新しい更新を自動で適用する",
             form.update_auto_apply,
         );
-        y += 28;
+        y += 26;
 
         let status_cls = to_wide_null("STATIC");
         let status_txt = to_wide_null(&update_status_text);
@@ -621,9 +691,9 @@ pub fn open_settings_window(
             status_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE,
             16,
-            y + 4,
-            350,
-            24,
+            y,
+            595,
+            36,
             hwnd,
             ID_UPDATE_STATUS as isize as _,
             hinst,
@@ -632,6 +702,7 @@ pub fn open_settings_window(
         if !status_ctrl.is_null() && !font.is_null() {
             SendMessageW(status_ctrl, WM_SETFONT, font as WPARAM, 1);
         }
+        y += 40;
 
         let btn_cls = to_wide_null("BUTTON");
         let check_txt = to_wide_null("更新を確認");
@@ -641,7 +712,7 @@ pub fn open_settings_window(
             btn_cls.as_ptr(),
             check_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-            375,
+            16,
             y,
             115,
             26,
@@ -655,7 +726,7 @@ pub fn open_settings_window(
             btn_cls.as_ptr(),
             apply_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-            498,
+            140,
             y,
             112,
             26,
@@ -672,9 +743,8 @@ pub fn open_settings_window(
                 SendMessageW(b_apply, WM_SETFONT, font as WPARAM, 1);
             }
         }
-        y += 38;
 
-        // Save / Cancel buttons
+        // Save / Cancel buttons (aligned on the same bottom action row)
         let save_txt = to_wide_null("保存");
         let cancel_txt = to_wide_null("キャンセル");
         let b_save = CreateWindowExW(
@@ -683,7 +753,7 @@ pub fn open_settings_window(
             save_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
             410,
-            y,
+            y - 2,
             95,
             30,
             hwnd,
@@ -697,7 +767,7 @@ pub fn open_settings_window(
             cancel_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
             515,
-            y,
+            y - 2,
             95,
             30,
             hwnd,
@@ -722,6 +792,7 @@ pub fn open_settings_window(
                 saved: false,
                 modal_loop: run_modal_loop,
                 font: font as _,
+                bold_font: bold_font as _,
             });
         });
         DIALOG_HWND.with(|cell| {

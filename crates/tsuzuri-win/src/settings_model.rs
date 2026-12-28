@@ -23,6 +23,26 @@ pub const REMOTE_PRIVACY_WARNING: &str =
 pub const RECOMMENDED_MODEL_HINT: &str =
     "推奨例: zenz-v3.2-small-tsuzuri-typo (Q8_0 GGUF, 98,973,216B, sha256: 6cab42967311391b77b2327ebe52179ee5e4d1fd8e98f3e9fdb1f836aa8e6b04) / フォールバック例: jinen-v2-small (Q8_0)。private Release URL は認証なし DL 不可のため取得先 URL は手動設定してください。";
 
+/// Formats the Settings window title bar including the current app version.
+pub fn format_settings_window_title(version: &str) -> String {
+    format!("Tsuzuri 設定 — v{version}")
+}
+
+/// Formats the prominent version header label shown at the top of the Settings window.
+pub fn format_settings_version_label(version: &str) -> String {
+    format!("バージョン: v{version}")
+}
+
+/// Formats the system tray icon tooltip (`NOTIFYICONDATAW.szTip`, max 127 UTF-16 chars).
+pub fn format_tray_tooltip(version: &str) -> String {
+    format!("Tsuzuri v{version} 日本語入力（右クリックで設定・更新・切替・終了）")
+}
+
+/// Formats the top disabled version header item in the system tray context menu.
+pub fn format_tray_version_menu_item(version: &str) -> String {
+    format!("Tsuzuri v{version}")
+}
+
 /// Editable string/bool fields corresponding 1-to-1 with the Win32 Settings window controls.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SettingsFormData {
@@ -287,5 +307,23 @@ mod tests {
         form.sidecar_port = "18080".into();
         form.timeout_ms = "abc".into();
         assert!(form.apply_to_config(&base).is_err());
+    }
+
+    #[test]
+    fn version_display_strings_include_current_version_and_fit_tray_tooltip_limit() {
+        let ver = tsuzuri_core::CURRENT_APP_VERSION;
+        let title = format_settings_window_title(ver);
+        let label = format_settings_version_label(ver);
+        let tip = format_tray_tooltip(ver);
+        let menu = format_tray_version_menu_item(ver);
+
+        assert_eq!(title, format!("Tsuzuri 設定 — v{ver}"));
+        assert_eq!(label, format!("バージョン: v{ver}"));
+        assert!(tip.starts_with(&format!("Tsuzuri v{ver}")));
+        assert!(
+            tip.encode_utf16().count() < 128,
+            "NOTIFYICONDATAW.szTip must fit within 127 UTF-16 code units"
+        );
+        assert_eq!(menu, format!("Tsuzuri v{ver}"));
     }
 }

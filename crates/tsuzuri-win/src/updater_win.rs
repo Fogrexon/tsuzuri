@@ -37,6 +37,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub const WM_APP_UPDATE_NOTIFY: u32 = WM_APP + 120;
 /// Posted to the tray host window when the update helper has launched and the app must exit cleanly.
 pub const WM_APP_QUIT_FOR_UPDATE: u32 = WM_APP + 121;
+/// Posted to the Settings window after an interactive update check completes so its status label refreshes.
+pub const WM_APP_UPDATE_STATUS_REFRESH: u32 = WM_APP + 122;
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -967,7 +969,13 @@ impl Win32UpdateService {
         let owner_raw = owner_hwnd as isize;
         thread::spawn(move || {
             let hwnd = owner_raw as HWND;
-            match svc.run_check_sync() {
+            let result = svc.run_check_sync();
+            if !hwnd.is_null() {
+                unsafe {
+                    let _ = PostMessageW(hwnd, WM_APP_UPDATE_STATUS_REFRESH, 0, 0);
+                }
+            }
+            match result {
                 Ok(UpdateCheckOutcome::UpToDate {
                     current_version,
                     latest_version,

@@ -357,13 +357,14 @@ impl UpdateState {
         }
     }
 
-    /// Concise Japanese status line for system tray and settings UI.
+    /// Concise Japanese status line for system tray and settings UI,
+    /// always displaying the running version alongside the latest check result.
     pub fn summary_line(&self, current_version: &str) -> String {
         match self {
             Self::Idle => format!("現在: v{current_version}（未確認）"),
             Self::Checking => format!("現在: v{current_version}（更新を確認中...）"),
             Self::UpToDate { latest_version, .. } => {
-                format!("現在: v{current_version}（最新です: v{latest_version}）")
+                format!("現在: v{current_version} / 最新: v{latest_version}（最新です）")
             }
             Self::Available(u) => {
                 let first_line = u
@@ -373,19 +374,24 @@ impl UpdateState {
                     .find(|l| !l.is_empty())
                     .unwrap_or("");
                 if first_line.is_empty() {
-                    format!("更新あり: v{}（現在: v{current_version}）", u.version)
+                    format!("現在: v{current_version} / 最新: v{}（更新あり）", u.version)
                 } else {
                     let preview: String = first_line.chars().take(60).collect();
-                    format!("更新あり: v{} — {preview}", u.version)
+                    format!(
+                        "現在: v{current_version} / 最新: v{}（更新あり）— {preview}",
+                        u.version
+                    )
                 }
             }
             Self::Downloading { version } => {
-                format!("v{version} をダウンロード・検証中...")
+                format!("現在: v{current_version} → v{version} をダウンロード・検証中...")
             }
-            Self::Applying { version } => format!("v{version} を適用中..."),
+            Self::Applying { version } => {
+                format!("現在: v{current_version} → v{version} を適用中...")
+            }
             Self::Error { message } => {
                 let preview: String = message.chars().take(80).collect();
-                format!("更新エラー: {preview}")
+                format!("現在: v{current_version} / 更新エラー: {preview}")
             }
         }
     }
@@ -1409,5 +1415,64 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_state_summary_line_always_shows_current_and_latest_version() {
+        assert_eq!(
+            UpdateState::Idle.summary_line("0.3.3"),
+            "現在: v0.3.3（未確認）"
+        );
+        assert_eq!(
+            UpdateState::Checking.summary_line("0.3.3"),
+            "現在: v0.3.3（更新を確認中...）"
+        );
+        assert_eq!(
+            UpdateState::UpToDate {
+                current_version: "0.3.3".into(),
+                latest_version: "0.3.3".into(),
+                checked_at_epoch_secs: 0,
+            }
+            .summary_line("0.3.3"),
+            "現在: v0.3.3 / 最新: v0.3.3（最新です）"
+        );
+
+        let avail = AvailableUpdate {
+            version: "0.3.4".into(),
+            notes: "バグ修正".into(),
+            pub_date: "2026-12-28T00:00:00Z".into(),
+            artifact: PlatformArtifact {
+                url: "https://example.invalid/Tsuzuri-Setup-0.3.4.exe".into(),
+                sha256: "0".repeat(64),
+                size: 100,
+                signature: "AAAA".into(),
+                tsf_dll_sha256: None,
+            },
+        };
+        assert_eq!(
+            UpdateState::Available(avail.clone()).summary_line("0.3.3"),
+            "現在: v0.3.3 / 最新: v0.3.4（更新あり）— バグ修正"
+        );
+        let mut avail_no_notes = avail;
+        avail_no_notes.notes.clear();
+        assert_eq!(
+            UpdateState::Available(avail_no_notes).summary_line("0.3.3"),
+            "現在: v0.3.3 / 最新: v0.3.4（更新あり）"
+        );
+        assert!(UpdateState::Downloading {
+            version: "0.3.4".into()
+        }
+        .summary_line("0.3.3")
+        .contains("現在: v0.3.3"));
+        assert!(UpdateState::Applying {
+            version: "0.3.4".into()
+        }
+        .summary_line("0.3.3")
+        .contains("現在: v0.3.3"));
+        assert!(UpdateState::Error {
+            message: "timeout".into()
+        }
+        .summary_line("0.3.3")
+        .contains("現在: v0.3.3"));
     }
 }
