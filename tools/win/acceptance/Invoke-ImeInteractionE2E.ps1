@@ -413,6 +413,7 @@ try {
     try {
         Clear-Notepad -Np $np
         [void](Enable-MsImeHiragana -Np $np); Pump 200
+        $keysBefore = @(Get-TraceKeys -TracePath $script:TracePath).Count
         Send-Text 'nihongo'; Pump 300
         $popupBefore = Has-TsuzuriPopup
         Send-Tap -Vk 0x20; Pump 500
@@ -420,13 +421,19 @@ try {
         Send-Tap -Vk 0x0D; Pump 700
         $txt = [T14Native]::GetEditText($np.Hwnd)
         Save-Shot -Name 't14-msime-hook.png'
-        $keys = Get-TraceKeys -TracePath $script:TracePath
+        $keys = @(Get-TraceKeys -TracePath $script:TracePath) | Select-Object -Skip $keysBefore
         $consumed = @($keys | Where-Object { $_.consumed -eq $true }).Count
-        $total = $keys.Count
-        Add-Check -Id 'T-14-01' -Case 'フック動作中 + MS-IME アクティブ（メモ帳）: nihongo+Space+Enter で MS-IME の変換だけが動き、Tsuzuri は素通し（二重入力・Tsuzuri 候補なし）' `
-            -Pass (($txt -match '日本語') -and ($txt -notmatch '日本語日本語') -and (-not $popupDuring) -and ($total -gt 0) -and ($consumed -eq 0)) `
-            -Expected 'edit に 日本語（1 回のみ）、Tsuzuri 候補ポップアップなし、trace の consumed=true が 0' `
-            -Actual ("edit=[" + $txt + "] popupDuring=$popupDuring traceKeys=$total consumedTrue=$consumed")
+        $total = @($keys).Count
+        $diagKey = $keys | Where-Object { $_.PSObject.Properties['ime_conflict'] } | Select-Object -Last 1
+        $conflict = if ($diagKey) { [string]$diagKey.ime_conflict } else { '' }
+        $d = if ($diagKey) { $diagKey.ime_diag } else { $null }
+        $diagConverting = if ($d) { [string]$d.imm_ime_converting } else { '' }
+        $diagOpen = if ($d) { [string]$d.imm_ime_open } else { '' }
+        $diagLang = if ($d) { [string]$d.fg_lang_id } else { '' }
+        Add-Check -Id 'T-14-01' -Case 'フック動作中 + MS-IME アクティブ（あモード・メモ帳）: nihongo+Space+Enter で MS-IME の変換だけが動き、Tsuzuri は素通し（二重入力・Tsuzuri 候補なし）' `
+            -Pass (($txt -match '日本語') -and ($txt -notmatch '日本語日本語') -and (-not $popupDuring) -and ($total -gt 0) -and ($consumed -eq 0) -and ($conflict -eq 'pass_through_external_ime') -and ($diagConverting -eq 'True')) `
+            -Expected 'edit に 日本語（1 回のみ）、Tsuzuri 候補なし、consumed=true が 0、ime_conflict=pass_through_external_ime、imm_ime_converting=true' `
+            -Actual ("edit=[" + $txt + "] popupDuring=$popupDuring traceKeys=$total consumedTrue=$consumed conflict=[$conflict] imm_open=$diagOpen imm_converting=$diagConverting fg_lang_id=$diagLang")
     } catch { Add-Case -Id 'T-14-01' -Case 'MS-IME 競合（フック）' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
 
     # T-14-02: フック + Tsuzuri TSF TIP 両方有効 → TIP だけが動き二重にならない
@@ -434,17 +441,51 @@ try {
     $np = New-Notepad
     try {
         Clear-Notepad -Np $np
+        $keysBefore = @(Get-TraceKeys -TracePath $script:TracePath).Count
         Send-Text 'nihongo'; Pump 300
         Send-Tap -Vk 0x0D; Pump 800
         $txt = [T14Native]::GetEditText($np.Hwnd)
-        $keys = Get-TraceKeys -TracePath $script:TracePath
+        $keys = @(Get-TraceKeys -TracePath $script:TracePath) | Select-Object -Skip $keysBefore
         $consumed = @($keys | Where-Object { $_.consumed -eq $true }).Count
-        $total = $keys.Count
+        $total = @($keys).Count
+        $diagKey = $keys | Where-Object { $_.PSObject.Properties['ime_conflict'] } | Select-Object -Last 1
+        $conflict = if ($diagKey) { [string]$diagKey.ime_conflict } else { '' }
+        $d = if ($diagKey) { $diagKey.ime_diag } else { $null }
+        $diagShm = if ($d) { [string]$d.tsuzuri_tsf_shm_active } else { '' }
         Add-Check -Id 'T-14-02' -Case 'フックと Tsuzuri TSF TIP が両方有効（メモ帳）: nihongo+Enter で 日本語 が 1 回だけ確定し、二重入力・二重変換がない（フックは素通し）' `
-            -Pass (($txt -ceq '日本語') -and ($consumed -eq 0)) `
-            -Expected 'edit=[日本語]（1 回のみ）、trace の consumed=true が 0' `
-            -Actual ("edit=[" + $txt + "] traceKeys=$total consumedTrue=$consumed")
+            -Pass (($txt -ceq '日本語') -and ($consumed -eq 0) -and ($conflict -eq 'pass_through_tsuzuri_tsf') -and ($diagShm -eq 'True')) `
+            -Expected 'edit=[日本語]（1 回のみ）、consumed=true が 0、ime_conflict=pass_through_tsuzuri_tsf、tsuzuri_tsf_shm_active=true' `
+            -Actual ("edit=[" + $txt + "] traceKeys=$total consumedTrue=$consumed conflict=[$conflict] tsfShm=$diagShm")
     } catch { Add-Case -Id 'T-14-02' -Case 'フック+TSF TIP 競合' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
+
+    # T-14-05: 日本語環境 (0x0411) で MS-IME 半角英数 (A) モード → フックが処理する（誤素通ししない）
+    Set-JaLanguageProfile -Tip $msTip
+    $np = New-Notepad
+    try {
+        Clear-Notepad -Np $np
+        Send-Tap -Vk 0x1D; Pump 300    # VK_NONCONVERT: MS-IME を半角英数 (A) モードへ
+        $keysBefore = @(Get-TraceKeys -TracePath $script:TracePath).Count
+        Send-Text 'nihongo'; Pump 300
+        Send-Tap -Vk 0x0D; Pump 800
+        $txt = [T14Native]::GetEditText($np.Hwnd)
+        Save-Shot -Name 't14-msime-a-mode-hook.png'
+        $keys = @(Get-TraceKeys -TracePath $script:TracePath) | Select-Object -Skip $keysBefore
+        $consumedNew = @($keys | Where-Object { $_.consumed -eq $true }).Count
+        $diagKey = $keys | Where-Object { $_.PSObject.Properties['ime_conflict'] } | Select-Object -Last 1
+        $conflict = if ($diagKey) { [string]$diagKey.ime_conflict } else { '' }
+        $d = if ($diagKey) { $diagKey.ime_diag } else { $null }
+        $diagOpen = if ($d) { [string]$d.imm_ime_open } else { '' }
+        $diagConv = if ($d) { [string]$d.imm_conv_mode } else { '' }
+        $diagConverting = if ($d) { [string]$d.imm_ime_converting } else { '' }
+        $diagLang = if ($d) { [string]$d.fg_lang_id } else { '' }
+        $diagHkl = if ($d) { [string]$d.fg_hkl } else { '' }
+        $diagOverride = if ($d) { [string]$d.input_method_override } else { '' }
+        Diag ("T-14-05 A-mode: edit=[" + $txt + "] newKeys=" + @($keys).Count + " consumed=" + $consumedNew + " conflict=[" + $conflict + "] imm_open=" + $diagOpen + " imm_conv_mode=" + $diagConv + " imm_converting=" + $diagConverting + " fg_lang_id=" + $diagLang + " fg_hkl=" + $diagHkl + " override=[" + $diagOverride + "]")
+        Add-Check -Id 'T-14-05' -Case '日本語環境 (0x0411) で MS-IME 半角英数 (A) モード: フックが処理して nihongo+Enter → 日本語（誤素通ししない）' `
+            -Pass (($txt -ceq '日本語') -and ($consumedNew -ge 8) -and ($conflict -eq 'process_in_hook') -and ($diagConverting -eq 'False') -and ($diagLang -eq '0x0411')) `
+            -Expected 'edit=[日本語]、consumed=true、ime_conflict=process_in_hook、imm_ime_converting=false、fg_lang_id=0x0411' `
+            -Actual ("edit=[" + $txt + "] consumedNew=$consumedNew conflict=[$conflict] imm_open=$diagOpen imm_conv_mode=$diagConv imm_converting=$diagConverting fg_lang_id=$diagLang fg_hkl=$diagHkl override=[$diagOverride]")
+    } catch { Add-Case -Id 'T-14-05' -Case 'MS-IME 半角英数 (A) モード（フック）' -Status 'FAIL' -Detail ($_.Exception.Message) } finally { Close-Notepad -Np $np; Pump 300 }
 
     # フックを止めて TSF 単独に
     if ($script:Ime -and -not $script:Ime.HasExited) { Stop-Process -Id $script:Ime.Id -Force -ErrorAction SilentlyContinue }
