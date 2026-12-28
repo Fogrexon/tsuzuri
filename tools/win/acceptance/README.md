@@ -149,16 +149,19 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TraySettingsE
 
 やること:
 1. 既存の `tsuzuri-win` が無いことを確認し、`%APPDATA%\tsuzuri\tsuzuri.toml` をバックアップして削除（finally で復元）。
-2. `--settings` で設定ウィンドウ（`TsuzuriSettingsWindowClass` / `Tsuzuri 設定`）を開き、コントロール一式・
+2. `--settings` で設定ウィンドウ（`TsuzuriSettingsWindowClass` / `Tsuzuri 設定 — v<ver>`）を開き、コントロール一式・
    未設定時の初期値（全 Edit 空、sidecar OFF、learning ON、combo 0）・リモート送信注意ラベル・推奨例ラベルを確認。
+   ウィンドウタイトル・ID=117（`バージョン: v<ver>`）・ID=116（`現在: v<ver>（未確認）`）が
+   `tsuzuri-win --version` の現在版と一致し、コントロールが画面内で見切れないこと（`TextFit`）を確認する。
 3. 値を変更して保存（リモート URL、ダミー API キー、sidecar 有効・パス・ポート・追加引数、learning OFF 等）→
    確認 MessageBox の保存先・注意・再起動案内 → `%APPDATA%\tsuzuri\tsuzuri.toml` の全項目と未変更項目の保持を検査。
 4. `--settings` を再実行して非秘密項目の復元と API キー欄の ES_PASSWORD マスクを確認し、無編集のまま再保存して
    API キー等が保持されることを確認（ラウンドトリップ）。別起動ではキャンセルして exit 0・ファイルのハッシュ不変を確認。
 5. 常駐起動（`--config tray-test.toml`）で非表示の `TsuzuriTrayHostClass` ウィンドウ、プロセス生存、
    `Shell_NotifyIconGetRect(hWnd, uID=1)` が S_OK で画面内の矩形を返すことを確認。
-6. トレイの右クリック通知（`WM_APP+101`／`WM_RBUTTONUP`）でメニューを開き、項目（モード切替・設定を開く・終了・区切り）を
-   確認して Escape で閉じる。`WM_COMMAND 1001` で あ→DIRECT→あ、`1002` で同プロセスの設定画面が開き、
+6. トレイの右クリック通知（`WM_APP+101`／`WM_RBUTTONUP`）でメニューを開き、先頭の無効項目 id=1000
+   （`grayed=True`、`Tsuzuri v<ver>`）と区切り、既存項目（モード切替・設定を開く・終了）を
+   確認して Escape で閉じる。トレイアイコンへホバーしてツールチップ文字列の取得も試みる（取得できなければ SKIP）。`WM_COMMAND 1001` で あ→DIRECT→あ、`1002` で同プロセスの設定画面が開き、
    保存先が `--config` の tray-test.toml・学習 OFF を反映し、1.2 秒後も可視、キャンセル後もプロセスとトレイが生存することを確認。
 7. `WM_COMMAND 1004` で exit 0、ウィンドウ・トレイアイコン（GetRect 失敗）・プロセスが残らないことを確認。
 
@@ -171,7 +174,9 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TraySettingsE
 - パスワード付き Edit（ES_PASSWORD）の内容は他プロセスから `WM_GETTEXT` で読めない（空が返る）ため、
   再読込後の API キーは ES_PASSWORD スタイルと、無編集で保存し直したときの値保持で確認する。
 - トレイメニューは実マウスではなく、トレイホストウィンドウへ Shell と同じコールバックメッセージと `WM_COMMAND` を送って駆動する。
-- 最新の結果は `docs/TESTS.md` 4.1.5（2026-12-25、run 51826852265、commit 5e0016d: PASS 17 / FAIL 0 / SKIP 0）。
+- トレイツールチップは OS API で直接取得できない。ホバーして `tooltips_class32` から読む試みを行い、
+  取得できなければ T-10-19 は SKIP（文字列自体は `settings_model.rs` の単体試験で検証）。
+- 最新の結果は `docs/TESTS.md` 4.1.5（2026-12-28、run 52304713966、commit 99a2371: PASS 18 / FAIL 0 / SKIP 1）。
 
 ## T-11 実モデル E2E（`Invoke-RealModelE2E.ps1`）
 
