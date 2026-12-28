@@ -165,10 +165,10 @@ TSF の実際の入力動作（T-01〜T-09）は入力試験の担当で、本 C
 cargo test --workspace --locked
 cargo build --release --locked -p tsuzuri-win -p tsuzuri-tsf
 # llama.cpp b13712 CPU zip とモデル GGUF を用意してから:
-.\packaging\windows\build-installer.ps1 -Version 0.3.2 `
+.\packaging\windows\build-installer.ps1 -Version 0.3.3 `
   -LlamaDir <展開した llama-b13712-bin-win-cpu-x64 のディレクトリ> `
   -ModelGguf <zenz-v3.2-small-tsuzuri-typo-Q8_0.gguf>
-.\packaging\windows\test-installer.ps1 -SetupPath .\dist\Tsuzuri-Setup-0.3.2.exe
+.\packaging\windows\test-installer.ps1 -SetupPath .\dist\Tsuzuri-Setup-0.3.3.exe
 ```
 
 ## 検証状況
