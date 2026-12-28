@@ -76,10 +76,10 @@ use crate::popup_win::TsfCandidatePopup;
 static DLL_REF_COUNT: AtomicU32 = AtomicU32::new(0);
 static DLL_MODULE: AtomicIsize = AtomicIsize::new(0);
 
-/// Named shared memory published by `tsuzuri_tsf.dll` (`[pid: u32, tid: u32]`) so
-/// `tsuzuri-win`'s low-level hook immediately knows when Tsuzuri's TSF TIP owns the
+/// Named shared memory published by `tsuzuri_tsf.dll` (`[pid: u32, tid: u32, tick_lo: u32, tick_hi: u32]`)
+/// so `tsuzuri-win`'s low-level hook immediately knows when Tsuzuri's TSF TIP owns the
 /// foreground thread and passes keys through without double conversion.
-const TSF_ACTIVE_SHM_NAME: &str = "Local\\TsuzuriTsfActiveState";
+const TSF_ACTIVE_SHM_NAME: &str = "Local\\TsuzuriTsfActiveStateV2";
 
 struct TsfActiveShm {
     handle: HANDLE,
@@ -95,12 +95,12 @@ impl TsfActiveShm {
                 None,
                 PAGE_READWRITE,
                 0,
-                8,
+                16,
                 PCWSTR(name_w.as_ptr()),
             )
             .ok()?
         };
-        let view = unsafe { MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, 8) };
+        let view = unsafe { MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, 16) };
         if view.Value.is_null() {
             let _ = unsafe { CloseHandle(handle) };
             return None;
@@ -108,26 +108,34 @@ impl TsfActiveShm {
         Some(Self { handle, view })
     }
 
-    fn slots(&self) -> (&AtomicU32, &AtomicU32) {
+    fn slots(&self) -> (&AtomicU32, &AtomicU32, &AtomicU32, &AtomicU32) {
         unsafe {
             let ptr = self.view.Value as *const AtomicU32;
-            (&*ptr, &*ptr.add(1))
+            (&*ptr, &*ptr.add(1), &*ptr.add(2), &*ptr.add(3))
         }
     }
 
     fn mark_active(&self) {
         let pid = unsafe { GetCurrentProcessId() };
         let tid = unsafe { GetCurrentThreadId() };
-        let (pid_slot, tid_slot) = self.slots();
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let (pid_slot, tid_slot, tick_lo, tick_hi) = self.slots();
         pid_slot.store(pid, Ordering::SeqCst);
         tid_slot.store(tid, Ordering::SeqCst);
+        tick_lo.store(tick as u32, Ordering::SeqCst);
+        tick_hi.store((tick >> 32) as u32, Ordering::SeqCst);
     }
 
     fn clear_if_owner(&self) {
         let pid = unsafe { GetCurrentProcessId() };
         let tid = unsafe { GetCurrentThreadId() };
-        let (pid_slot, tid_slot) = self.slots();
+        let (pid_slot, tid_slot, tick_lo, tick_hi) = self.slots();
         if pid_slot.load(Ordering::SeqCst) == pid && tid_slot.load(Ordering::SeqCst) == tid {
+            tick_lo.store(0, Ordering::SeqCst);
+            tick_hi.store(0, Ordering::SeqCst);
             tid_slot.store(0, Ordering::SeqCst);
             pid_slot.store(0, Ordering::SeqCst);
         }
@@ -605,9 +613,16 @@ impl TsuzuriTextService_Impl {
 
     /// Detects switching between two `ITfContext`s on the same thread (e.g. moving from
     /// one text field to another inside the same window/browser tab) and clears the old
-    /// field's uncommitted composition + `left_context`.
+    /// field's uncommitted composition.
+    ///
+    /// Uses COM `IUnknown` identity (`QueryInterface(IID_IUnknown)`) rather than raw
+    /// `ITfContext*` pointers so COM wrappers/tear-offs in Chromium/Edge never falsely
+    /// trigger context-change resets during continuous typing in the same field.
     fn handle_context_switch_if_needed(&self, new_context: &ITfContext) {
-        let new_ptr = new_context.as_raw() as usize;
+        let new_ptr = new_context
+            .cast::<windows::core::IUnknown>()
+            .map(|u| u.as_raw() as usize)
+            .unwrap_or_else(|_| new_context.as_raw() as usize);
         let pending_clear = {
             let Ok(mut guard) = self.state.try_borrow_mut() else {
                 return;
@@ -949,13 +964,18 @@ impl ITfKeyEventSink_Impl for TsuzuriTextService_Impl {
                 caret_rect_out: std::rc::Rc::clone(&caret_rect_out),
             }
             .into();
-            let _ = unsafe {
+            let sync_res = unsafe {
                 context.RequestEditSession(
                     client_id,
                     &edit_session,
                     TF_ES_SYNC | TF_ES_READWRITE,
-                )?
+                )
             };
+            if sync_res.is_err() {
+                let _ = unsafe {
+                    context.RequestEditSession(client_id, &edit_session, TF_ES_READWRITE)?
+                };
+            }
         }
 
         // Update or hide the non-activating TSF candidate popup window.

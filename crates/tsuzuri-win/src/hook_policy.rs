@@ -26,6 +26,32 @@ pub const TSUZURI_TIP_CLSID_HEX: &str = "7D3A6A21-4B8E-4E63-9C4D-1F2E8B5A7301";
 /// Win32 `LANGID` for Japanese (`ja-JP`, `0x0411`).
 pub const LANGID_JAPANESE: u16 = 0x0411;
 
+/// Win32 `IME_CMODE_NATIVE` (Hiragana / Katakana / Hanja / Hangul conversion active).
+pub const IME_CMODE_NATIVE: u32 = 0x0001;
+
+/// Win32 `IME_CMODE_FULLSHAPE` (full-width alphanumeric / full-width kana active).
+pub const IME_CMODE_FULLSHAPE: u32 = 0x0008;
+
+/// Determines whether an external CJK IME (such as Microsoft IME) is actively
+/// converting non-ASCII input on the foreground window.
+///
+/// On Windows 10/11 Microsoft IME, half-width alphanumeric (`A`) mode may report
+/// either `IMC_GETOPENSTATUS == 0` OR `IMC_GETOPENSTATUS != 0` with
+/// `(IMC_GETCONVERSIONMODE & (IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE)) == 0`.
+/// Treating half-width alphanumeric mode as NOT converting ensures Tsuzuri's
+/// low-level hook works on Japanese Windows 11 when MS-IME is OFF (`A`), while
+/// still passing through cleanly whenever MS-IME is ON (`あ` / `ア` / `Ａ`).
+#[inline]
+pub const fn is_imm_actively_converting(imm_open: bool, conv_mode: Option<u32>) -> bool {
+    if !imm_open {
+        return false;
+    }
+    match conv_mode {
+        Some(mode) => (mode & (IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE)) != 0,
+        None => true,
+    }
+}
+
 /// Classification of `HKCU\Control Panel\International\User Profile\InputMethodOverride`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMethodOverrideKind {
@@ -62,21 +88,27 @@ pub fn parse_input_method_override(raw: &str) -> Option<(u16, InputMethodOverrid
 /// [`evaluate_ime_conflict`] so the conflict-avoidance policy is unit-tested on Linux.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ForegroundImeContext {
-    /// True when `tsuzuri_tsf.dll` reports (via `Local\TsuzuriTsfActiveState`) that
-    /// Tsuzuri TSF TIP is active in the foreground process/thread.
+    /// True when `tsuzuri_tsf.dll` reports (via `Local\TsuzuriTsfActiveStateV2` / legacy SHM)
+    /// that Tsuzuri TSF TIP is actively attached to the foreground process/thread.
     pub tsuzuri_tsf_shm_active: bool,
-    /// True when `ITfInputProcessorProfileMgr::GetActiveProfile` reports Tsuzuri's
-    /// TIP CLSID as active for the foreground language.
-    pub tsf_profile_is_tsuzuri: bool,
-    /// True when `ITfInputProcessorProfileMgr::GetActiveProfile` reports a non-Tsuzuri
-    /// TSF TIP (e.g. Microsoft IME) as active for the foreground language.
-    pub tsf_profile_is_external_tip: bool,
-    /// True when IMM (`ImmGetDefaultIMEWnd` + `WM_IME_CONTROL`/`IMC_GETOPENSTATUS`)
-    /// reports an open IME on the foreground window.
+    /// Raw IMM open status (`IMC_GETOPENSTATUS != 0`) on the foreground window (diagnostic).
     pub imm_ime_open: bool,
+    /// Raw IMM conversion mode (`IMC_GETCONVERSIONMODE`) when `imm_ime_open == true` (diagnostic).
+    pub imm_conv_mode: Option<u32>,
+    /// Effective external IME active flag (`is_imm_actively_converting(imm_ime_open, imm_conv_mode)`).
+    pub imm_ime_converting: bool,
     /// Primary language ID of the foreground thread's `HKL` (`(hkl as usize & 0xFFFF) as u16`).
     pub fg_lang_id: u16,
-    /// Parsed `InputMethodOverride` for the current user, if any.
+    /// Raw `HKL` handle value for diagnostics.
+    pub fg_hkl: usize,
+    /// Foreground window PID / TID for diagnostics.
+    pub fg_pid: u32,
+    pub fg_tid: u32,
+    /// PID / TID read from TSF active shared memory for diagnostics.
+    pub shm_pid: u32,
+    pub shm_tid: u32,
+    /// Parsed `InputMethodOverride` for diagnostics (NOT used to blindly pass through
+    /// when MS-IME is closed/alphanumeric or when TSF DLL is not loaded in the foreground app).
     pub input_method_override: Option<(u16, InputMethodOverrideKind)>,
 }
 
@@ -84,11 +116,11 @@ pub struct ForegroundImeContext {
 /// to avoid colliding with Tsuzuri TSF TIP or an external IME (Microsoft IME, etc.).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImeConflictDecision {
-    /// No conflicting TSF TIP or open external IME -> process in low-level hook.
+    /// No conflicting TSF TIP or actively converting external IME -> process in low-level hook.
     ProcessInHook,
-    /// Tsuzuri's own TSF TIP is active -> pass through to prevent double conversion.
+    /// Tsuzuri's own TSF TIP is active in the foreground process/thread -> pass through.
     PassThroughTsuzuriTsf,
-    /// An external IME (such as Microsoft IME) is active/open -> pass through.
+    /// An external IME (such as Microsoft IME in あ/ア/Ａ mode) is actively converting -> pass through.
     PassThroughExternalIme,
 }
 
@@ -106,36 +138,25 @@ impl ImeConflictDecision {
     }
 }
 
-/// Pure, OS-independent IME conflict avoidance policy.
+/// Pure, OS-independent IME conflict avoidance policy based strictly on the
+/// foreground window's actual runtime state.
 ///
 /// Rules:
-/// 1. If Tsuzuri's TSF TIP is active (shared-memory signal or `GetActiveProfile`),
-///    ALWAYS pass through (`PassThroughTsuzuriTsf`) so TSF handles input alone.
-/// 2. If another TSF TIP is active or IMM reports an open IME (`IMC_GETOPENSTATUS != 0`),
-///    pass through (`PassThroughExternalIme`) to prevent MS-IME collision.
-/// 3. If the foreground thread uses a Japanese HKL (`0x0411`) AND the user's
-///    `InputMethodOverride` targets `0x0411` with a TIP (`{CLSID}{GUID}`), pass through
-///    accordingly. Plain `LoadKeyboardLayoutW("00000411")` without any active TIP or
-///    open IMM (as used by JIS layout test T-13) continues to `ProcessInHook`.
+/// 1. If Tsuzuri's TSF TIP is actively attached to the foreground process/thread
+///    (`tsuzuri_tsf_shm_active == true`), ALWAYS pass through (`PassThroughTsuzuriTsf`)
+///    so TSF handles input alone without double conversion.
+/// 2. If an external CJK IME is actively open and in a converting mode
+///    (`imm_ime_converting == true`, e.g. MS-IME in `あ`/`ア`/`Ａ` mode), pass through
+///    (`PassThroughExternalIme`) to prevent MS-IME collision.
+/// 3. Otherwise (`ProcessInHook`): even on Japanese Windows 11 where `fg_lang_id == 0x0411`
+///    and MS-IME is installed (in half-width `A` mode), Tsuzuri's hook processes keys
+///    normally instead of silently passing everything through.
 pub fn evaluate_ime_conflict(ctx: ForegroundImeContext) -> ImeConflictDecision {
-    if ctx.tsuzuri_tsf_shm_active || ctx.tsf_profile_is_tsuzuri {
+    if ctx.tsuzuri_tsf_shm_active {
         return ImeConflictDecision::PassThroughTsuzuriTsf;
     }
-    if ctx.tsf_profile_is_external_tip || ctx.imm_ime_open {
+    if ctx.imm_ime_converting {
         return ImeConflictDecision::PassThroughExternalIme;
-    }
-    if let Some((ov_lang, ov_kind)) = ctx.input_method_override {
-        if ov_lang == ctx.fg_lang_id && ctx.fg_lang_id == LANGID_JAPANESE {
-            match ov_kind {
-                InputMethodOverrideKind::TsuzuriTsf => {
-                    return ImeConflictDecision::PassThroughTsuzuriTsf;
-                }
-                InputMethodOverrideKind::ExternalTip => {
-                    return ImeConflictDecision::PassThroughExternalIme;
-                }
-                InputMethodOverrideKind::PlainKeyboardLayout => {}
-            }
-        }
     }
     ImeConflictDecision::ProcessInHook
 }
@@ -454,11 +475,43 @@ impl HookTraceRecorder {
         consumed: bool,
         is_enter: bool,
     ) -> io::Result<()> {
+        self.finish_received_key_with_diag(
+            seq,
+            run_keys,
+            vk_code,
+            scan_code,
+            flags,
+            extra_info,
+            is_injected,
+            decision,
+            consumed,
+            is_enter,
+            None,
+        )
+    }
+
+    /// Writes the JSONL trace line with optional foreground IME conflict diagnostics
+    /// (zero cost when trace is disabled in production).
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_received_key_with_diag(
+        &mut self,
+        seq: u64,
+        run_keys: u64,
+        vk_code: u32,
+        scan_code: u32,
+        flags: u32,
+        extra_info: usize,
+        is_injected: bool,
+        decision: InjectedDecision,
+        consumed: bool,
+        is_enter: bool,
+        ime_diag: Option<(ImeConflictDecision, ForegroundImeContext)>,
+    ) -> io::Result<()> {
         let summary = format!(
             "hook received keys={} send_input_accepted={} unicode_chars={}",
             run_keys, self.counters.run_send_input_accepted, self.counters.run_unicode_chars
         );
-        let record = json!({
+        let mut record = json!({
             "event": "hook_key",
             "seq": seq,
             "run_keys": run_keys,
@@ -475,6 +528,27 @@ impl HookTraceRecorder {
             "ts_ms": unix_ms(),
             "summary": summary,
         });
+        if let Some((conflict, ctx)) = ime_diag {
+            if let Some(obj) = record.as_object_mut() {
+                obj.insert("ime_conflict".to_string(), json!(conflict.as_str()));
+                obj.insert(
+                    "ime_diag".to_string(),
+                    json!({
+                        "tsuzuri_tsf_shm_active": ctx.tsuzuri_tsf_shm_active,
+                        "imm_ime_open": ctx.imm_ime_open,
+                        "imm_conv_mode": ctx.imm_conv_mode.map(|m| format!("0x{:04x}", m)),
+                        "imm_ime_converting": ctx.imm_ime_converting,
+                        "fg_lang_id": format!("0x{:04x}", ctx.fg_lang_id),
+                        "fg_hkl": format!("0x{:x}", ctx.fg_hkl),
+                        "fg_pid": ctx.fg_pid,
+                        "fg_tid": ctx.fg_tid,
+                        "shm_pid": ctx.shm_pid,
+                        "shm_tid": ctx.shm_tid,
+                        "input_method_override": ctx.input_method_override.map(|(l, k)| format!("0x{:04x}:{k:?}", l)),
+                    }),
+                );
+            }
+        }
         let res = self.output.write_line(&record.to_string());
         if is_enter {
             self.counters.run_hook_received = 0;
@@ -769,7 +843,8 @@ mod tests {
     }
 
     #[test]
-    fn ime_conflict_policy_passes_through_for_tsuzuri_tsf_and_ms_ime_but_keeps_jis_hook() {
+    fn ime_conflict_policy_passes_through_for_tsuzuri_tsf_and_active_ms_ime_but_works_on_jp_win11()
+    {
         // 1. Plain en-US app -> process in hook.
         assert_eq!(
             evaluate_ime_conflict(ForegroundImeContext {
@@ -779,7 +854,7 @@ mod tests {
             ImeConflictDecision::ProcessInHook
         );
 
-        // 2. Tsuzuri TSF active via shared memory -> pass through.
+        // 2. Tsuzuri TSF active via shared memory (foreground PID/TID matched) -> pass through.
         assert_eq!(
             evaluate_ime_conflict(ForegroundImeContext {
                 tsuzuri_tsf_shm_active: true,
@@ -789,7 +864,49 @@ mod tests {
             ImeConflictDecision::PassThroughTsuzuriTsf
         );
 
-        // 3. Tsuzuri TSF active via InputMethodOverride on ja-JP window -> pass through.
+        // 3. Japanese Windows 11 with MS-IME installed (InputMethodOverride = MS-IME or None)
+        //    but MS-IME is in half-width alphanumeric (`A`) mode -> MUST ProcessInHook!
+        let ov_msime = parse_input_method_override(
+            "0411:{03B5835F-33FD-46D7-B237-E5A3C60E1520}{A76C93D9-91F4-4109-97F5-D71C7072531F}",
+        );
+        assert_eq!(
+            ov_msime,
+            Some((LANGID_JAPANESE, InputMethodOverrideKind::ExternalTip))
+        );
+        assert!(!is_imm_actively_converting(false, None));
+        assert!(!is_imm_actively_converting(true, Some(0x0000))); // Win11 MS-IME `A` mode with open=1
+        assert_eq!(
+            evaluate_ime_conflict(ForegroundImeContext {
+                fg_lang_id: LANGID_JAPANESE,
+                imm_ime_open: true,
+                imm_conv_mode: Some(0x0000),
+                imm_ime_converting: is_imm_actively_converting(true, Some(0x0000)),
+                input_method_override: ov_msime,
+                ..Default::default()
+            }),
+            ImeConflictDecision::ProcessInHook
+        );
+
+        // 4. Microsoft IME actively OPEN in Hiragana (`あ`) mode (`NATIVE | FULLSHAPE`) -> pass through.
+        assert!(is_imm_actively_converting(true, Some(0x0019)));
+        assert!(is_imm_actively_converting(true, Some(IME_CMODE_NATIVE)));
+        assert!(is_imm_actively_converting(true, Some(IME_CMODE_FULLSHAPE)));
+        assert!(is_imm_actively_converting(true, None));
+        assert_eq!(
+            evaluate_ime_conflict(ForegroundImeContext {
+                fg_lang_id: LANGID_JAPANESE,
+                imm_ime_open: true,
+                imm_conv_mode: Some(0x0019),
+                imm_ime_converting: is_imm_actively_converting(true, Some(0x0019)),
+                input_method_override: ov_msime,
+                ..Default::default()
+            }),
+            ImeConflictDecision::PassThroughExternalIme
+        );
+
+        // 5. InputMethodOverride=TsuzuriTsf alone when TSF DLL is NOT loaded in foreground app
+        //    (tsuzuri_tsf_shm_active=false, e.g. sandboxed/un-restarted browser) -> ProcessInHook
+        //    so user is never left with "no reaction at all".
         let ov_tsuzuri = parse_input_method_override(
             "0411:{7D3A6A21-4B8E-4E63-9C4D-1F2E8B5A7301}{7D3A6A22-4B8E-4E63-9C4D-1F2E8B5A7302}",
         );
@@ -800,47 +917,14 @@ mod tests {
         assert_eq!(
             evaluate_ime_conflict(ForegroundImeContext {
                 fg_lang_id: LANGID_JAPANESE,
+                tsuzuri_tsf_shm_active: false,
                 input_method_override: ov_tsuzuri,
                 ..Default::default()
             }),
-            ImeConflictDecision::PassThroughTsuzuriTsf
+            ImeConflictDecision::ProcessInHook
         );
 
-        // 4. Microsoft IME open (IMM) or active TIP or InputMethodOverride -> pass through.
-        let ov_msime = parse_input_method_override(
-            "0411:{03B5835F-33FD-46D7-B237-E5A3C60E1520}{A76C93D9-91F4-4109-97F5-D71C7072531F}",
-        );
-        assert_eq!(
-            ov_msime,
-            Some((LANGID_JAPANESE, InputMethodOverrideKind::ExternalTip))
-        );
-        assert_eq!(
-            evaluate_ime_conflict(ForegroundImeContext {
-                fg_lang_id: LANGID_JAPANESE,
-                input_method_override: ov_msime,
-                ..Default::default()
-            }),
-            ImeConflictDecision::PassThroughExternalIme
-        );
-        assert_eq!(
-            evaluate_ime_conflict(ForegroundImeContext {
-                fg_lang_id: LANGID_JAPANESE,
-                imm_ime_open: true,
-                ..Default::default()
-            }),
-            ImeConflictDecision::PassThroughExternalIme
-        );
-        assert_eq!(
-            evaluate_ime_conflict(ForegroundImeContext {
-                fg_lang_id: LANGID_JAPANESE,
-                tsf_profile_is_external_tip: true,
-                ..Default::default()
-            }),
-            ImeConflictDecision::PassThroughExternalIme
-        );
-
-        // 5. T-13 JIS keyboard layout loaded directly (HKL=0x0411, no TIP, IMM closed, en-US override)
-        // MUST continue processing in hook!
+        // 6. T-13 JIS keyboard layout loaded directly (HKL=0x0411, no TIP, IMM closed) -> ProcessInHook.
         let ov_enus = parse_input_method_override("0409:00000409");
         assert_eq!(
             ov_enus,
@@ -893,5 +977,48 @@ mod tests {
         assert!(!is_mouse_click_reset_message(0x0200)); // WM_MOUSEMOVE
         assert!(!is_mouse_click_reset_message(0x0202)); // WM_LBUTTONUP
         assert!(!is_mouse_click_reset_message(0x020A)); // WM_MOUSEWHEEL
+    }
+
+    #[test]
+    fn trace_recorder_emits_ime_conflict_diagnostics_when_provided() {
+        let mut rec = HookTraceRecorder::in_memory();
+        let (seq, run_keys) = rec.begin_received_key();
+        let ctx = ForegroundImeContext {
+            tsuzuri_tsf_shm_active: false,
+            imm_ime_open: true,
+            imm_conv_mode: Some(0x0019),
+            imm_ime_converting: true,
+            fg_lang_id: LANGID_JAPANESE,
+            fg_hkl: 0x0411_0411,
+            fg_pid: 1234,
+            fg_tid: 5678,
+            shm_pid: 0,
+            shm_tid: 0,
+            input_method_override: None,
+        };
+        rec.finish_received_key_with_diag(
+            seq,
+            run_keys,
+            0x4E,
+            0x31,
+            0,
+            0,
+            false,
+            InjectedDecision::AcceptPhysical,
+            false,
+            false,
+            Some((ImeConflictDecision::PassThroughExternalIme, ctx)),
+        )
+        .unwrap();
+
+        let text = rec.buffer_text();
+        let val: serde_json::Value = serde_json::from_str(text.trim()).expect("valid JSONL");
+        assert_eq!(val["ime_conflict"], "pass_through_external_ime");
+        assert_eq!(val["ime_diag"]["imm_ime_open"], true);
+        assert_eq!(val["ime_diag"]["imm_conv_mode"], "0x0019");
+        assert_eq!(val["ime_diag"]["imm_ime_converting"], true);
+        assert_eq!(val["ime_diag"]["fg_lang_id"], "0x0411");
+        assert_eq!(val["ime_diag"]["fg_pid"], 1234);
+        assert_eq!(val["ime_diag"]["fg_tid"], 5678);
     }
 }

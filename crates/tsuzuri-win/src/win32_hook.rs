@@ -30,15 +30,6 @@ use tsuzuri_core::{
     ImeMode, ImePhase, ImeSession, InputFrontend, KeyCode, KeyEvent, Modifiers, SidecarState,
     TextOutputSink, UpdateConfig,
 };
-use windows::core::GUID;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
-};
-use windows::Win32::UI::TextServices::{
-    CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, ITfInputProcessorProfileMgr,
-    TF_INPUTPROCESSORPROFILE, TF_PROFILETYPE_INPUTPROCESSOR,
-};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
@@ -62,10 +53,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::candidate_ui::Win32CandidateWindow;
 use crate::hook_policy::{
-    evaluate_hook_event, evaluate_ime_conflict, is_mouse_click_reset_message,
-    is_self_sendinput_signature, parse_input_method_override, FocusTarget, FocusTracker,
-    ForegroundImeContext, HookOptions, HookTraceRecorder, InputMethodOverrideKind, SendInputStats,
-    LANGID_JAPANESE, TSUZURI_SENDINPUT_SIGNATURE,
+    evaluate_hook_event, evaluate_ime_conflict, is_imm_actively_converting,
+    is_mouse_click_reset_message, is_self_sendinput_signature, parse_input_method_override,
+    FocusTarget, FocusTracker, ForegroundImeContext, HookOptions, HookTraceRecorder,
+    InputMethodOverrideKind, SendInputStats, LANGID_JAPANESE, TSUZURI_SENDINPUT_SIGNATURE,
 };
 use crate::key_layout::{
     build_key_state_for_tounicode, translate_vk_with_resolver, ToUnicodeOutcome,
@@ -263,18 +254,13 @@ impl TextOutputSink for Win32SendInputSink {
     }
 }
 
-/// Must match `tsuzuri-tsf`'s `CLSID_TSUZURI_TIP` (`{7D3A6A21-4B8E-4E63-9C4D-1F2E8B5A7301}`).
-const CLSID_TSUZURI_TIP_WIN: GUID = GUID::from_values(
-    0x7D3A_6A21,
-    0x4B8E,
-    0x4E63,
-    [0x9C, 0x4D, 0x1F, 0x2E, 0x8B, 0x5A, 0x73, 0x01],
-);
-
-/// Must match `tsuzuri-tsf`'s `TSF_ACTIVE_SHM_NAME`.
-const TSF_ACTIVE_SHM_NAME: &str = "Local\\TsuzuriTsfActiveState";
+/// Must match `tsuzuri-tsf`'s `TSF_ACTIVE_SHM_NAME_V2` (16 bytes: `[pid, tid, tick_lo, tick_hi]`).
+const TSF_ACTIVE_SHM_NAME_V2: &str = "Local\\TsuzuriTsfActiveStateV2";
+/// Legacy 8-byte SHM name written by older `tsuzuri_tsf.dll` builds during upgrades.
+const TSF_ACTIVE_SHM_NAME_LEGACY: &str = "Local\\TsuzuriTsfActiveState";
 
 const WM_IME_CONTROL_MSG: u32 = 0x0283;
+const IMC_GETCONVERSIONMODE_CMD: usize = 0x0001;
 const IMC_GETOPENSTATUS_CMD: usize = 0x0005;
 
 struct CachedOverride {
@@ -288,7 +274,6 @@ struct HookRuntime {
     options: HookOptions,
     trace: SharedTrace,
     focus_tracker: FocusTracker,
-    profile_mgr: Option<ITfInputProcessorProfileMgr>,
     cached_override: Option<CachedOverride>,
 }
 
@@ -300,29 +285,36 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn is_tsuzuri_tsf_shm_active(fg_pid: u32, fg_tid: u32, focus_tid: u32) -> bool {
-    if fg_pid == 0 {
-        return false;
-    }
-    let name_w = to_wide_null(TSF_ACTIVE_SHM_NAME);
+fn read_tsf_active_shm_mapping(name: &str, bytes: usize) -> Option<(u32, u32)> {
+    let name_w = to_wide_null(name);
     unsafe {
         let handle = OpenFileMappingW(FILE_MAP_READ, 0, name_w.as_ptr());
         if handle.is_null() {
-            return false;
+            return None;
         }
-        let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 8);
-        let active = if !view.Value.is_null() {
+        let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, bytes);
+        let result = if !view.Value.is_null() {
             let ptr = view.Value as *const u32;
             let pid = std::ptr::read_volatile(ptr);
             let tid = std::ptr::read_volatile(ptr.add(1));
             let _ = UnmapViewOfFile(view);
-            pid == fg_pid && (tid == fg_tid || (focus_tid != 0 && tid == focus_tid))
+            Some((pid, tid))
         } else {
-            false
+            None
         };
         let _ = CloseHandle(handle);
-        active
+        result
     }
+}
+
+fn query_tsuzuri_tsf_shm(fg_pid: u32, fg_tid: u32, focus_tid: u32) -> (bool, u32, u32) {
+    let (shm_pid, shm_tid) = read_tsf_active_shm_mapping(TSF_ACTIVE_SHM_NAME_V2, 16)
+        .or_else(|| read_tsf_active_shm_mapping(TSF_ACTIVE_SHM_NAME_LEGACY, 8))
+        .unwrap_or((0, 0));
+    let active = fg_pid != 0
+        && shm_pid == fg_pid
+        && (shm_tid == fg_tid || (focus_tid != 0 && shm_tid == focus_tid));
+    (active, shm_pid, shm_tid)
 }
 
 fn read_hkcu_input_method_override() -> Option<(u16, InputMethodOverrideKind)> {
@@ -371,31 +363,65 @@ fn is_cjk_ime_lang(lang_id: u16) -> bool {
     matches!(lang_id, LANGID_JAPANESE | 0x0804 | 0x0404 | 0x0412)
 }
 
-fn query_imm_open_status(target_hwnd: HWND) -> bool {
-    if target_hwnd.is_null() {
-        return false;
-    }
-    unsafe {
-        let ime_wnd = ImmGetDefaultIMEWnd(target_hwnd);
-        if ime_wnd.is_null() {
-            return false;
+/// Queries the foreground window's actual IMM open status and conversion mode.
+/// Returns `(imm_open, imm_conv_mode)` so half-width alphanumeric (`A`) mode on
+/// Windows 11 Microsoft IME is distinguished from active Japanese conversion (`あ`/`ア`/`Ａ`).
+fn query_imm_status(focus_hwnd: HWND, fg_hwnd: HWND) -> (bool, Option<u32>) {
+    let ime_wnd = unsafe {
+        let w = if !focus_hwnd.is_null() {
+            ImmGetDefaultIMEWnd(focus_hwnd)
+        } else {
+            null_mut()
+        };
+        if !w.is_null() {
+            w
+        } else if !fg_hwnd.is_null() && fg_hwnd != focus_hwnd {
+            ImmGetDefaultIMEWnd(fg_hwnd)
+        } else {
+            null_mut()
         }
-        let mut result: usize = 0;
-        let ok = SendMessageTimeoutW(
+    };
+    if ime_wnd.is_null() {
+        return (false, None);
+    }
+
+    unsafe {
+        let mut open_result: usize = 0;
+        let open_ok = SendMessageTimeoutW(
             ime_wnd,
             WM_IME_CONTROL_MSG,
             IMC_GETOPENSTATUS_CMD,
             0,
             SMTO_ABORTIFHUNG | SMTO_BLOCK,
             25,
-            &mut result,
+            &mut open_result,
         );
-        ok != 0 && result != 0
+        if open_ok == 0 || open_result == 0 {
+            return (false, None);
+        }
+
+        let mut conv_result: usize = 0;
+        let conv_ok = SendMessageTimeoutW(
+            ime_wnd,
+            WM_IME_CONTROL_MSG,
+            IMC_GETCONVERSIONMODE_CMD,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            25,
+            &mut conv_result,
+        );
+        let conv_mode = if conv_ok != 0 {
+            Some(conv_result as u32)
+        } else {
+            None
+        };
+        (true, conv_mode)
     }
 }
 
 /// Captures foreground/focus HWNDs, detects focus changes (resetting composition &
-/// `left_context` on switch), and builds [`ForegroundImeContext`] for conflict check.
+/// `left_context` on switch), and builds [`ForegroundImeContext`] strictly from the
+/// foreground window's actual runtime state.
 fn inspect_foreground_and_handle_focus(rt: &mut HookRuntime) -> ForegroundImeContext {
     let fg_hwnd = unsafe { GetForegroundWindow() };
     let mut fg_pid: u32 = 0;
@@ -445,34 +471,27 @@ fn inspect_foreground_and_handle_focus(rt: &mut HookRuntime) -> ForegroundImeCon
 
     let layout_tid = if focus_tid != 0 { focus_tid } else { fg_tid };
     let hkl = unsafe { GetKeyboardLayout(layout_tid) };
-    let fg_lang_id = ((hkl as usize) & 0xFFFF) as u16;
+    let fg_hkl = hkl as usize;
+    let fg_lang_id = (fg_hkl & 0xFFFF) as u16;
 
     // 1. Cross-process shared memory signal from tsuzuri_tsf.dll (instant, zero blocking).
-    let tsuzuri_tsf_shm_active = is_tsuzuri_tsf_shm_active(fg_pid, fg_tid, focus_tid);
+    let (tsuzuri_tsf_shm_active, shm_pid, shm_tid) =
+        query_tsuzuri_tsf_shm(fg_pid, fg_tid, focus_tid);
 
-    // 2. TSF active keyboard profile via ITfInputProcessorProfileMgr (scoped to fg_lang_id).
-    let (mut tsf_profile_is_tsuzuri, mut tsf_profile_is_external_tip) = (false, false);
-    if !tsuzuri_tsf_shm_active {
-        if let Some(ref mgr) = rt.profile_mgr {
-            let mut profile = TF_INPUTPROCESSORPROFILE::default();
-            if unsafe { mgr.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile) }.is_ok() {
-                if profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
-                    && profile.langid == fg_lang_id
-                {
-                    if profile.clsid == CLSID_TSUZURI_TIP_WIN {
-                        tsf_profile_is_tsuzuri = true;
-                    } else {
-                        tsf_profile_is_external_tip = true;
-                    }
-                }
-            }
-        }
-    }
+    // 2. Actual IMM open status + conversion mode on the foreground window (CJK layouts only).
+    //    Half-width alphanumeric ('A') mode reports either open=false OR
+    //    (conv_mode & (IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE)) == 0, so we do NOT pass through
+    //    when MS-IME is inactive/alphanumeric on Japanese Windows 11.
+    let (imm_ime_open, imm_conv_mode) = if !tsuzuri_tsf_shm_active && is_cjk_ime_lang(fg_lang_id) {
+        query_imm_status(focus_hwnd, fg_hwnd)
+    } else {
+        (false, None)
+    };
+    let imm_ime_converting = is_imm_actively_converting(imm_ime_open, imm_conv_mode);
 
-    // 3. Cached HKCU InputMethodOverride (refreshed on focus change or every 250ms).
-    let input_method_override = if !tsuzuri_tsf_shm_active
-        && !tsf_profile_is_tsuzuri
-        && !tsf_profile_is_external_tip
+    // 3. Diagnostic-only HKCU InputMethodOverride (zero cost unless trace or RUST_LOG=debug is active).
+    let input_method_override = if rt.options.trace_enabled
+        || tracing::enabled!(tracing::Level::DEBUG)
     {
         let now = Instant::now();
         let needs_refresh = match rt.cached_override {
@@ -491,29 +510,17 @@ fn inspect_foreground_and_handle_focus(rt: &mut HookRuntime) -> ForegroundImeCon
         None
     };
 
-    // 4. IMM open status fallback for CJK IMEs (e.g. Microsoft IME toggled via Win+Space
-    //    without InputMethodOverride). Only queried when earlier checks did not decide pass-through.
-    let imm_ime_open = if !tsuzuri_tsf_shm_active
-        && !tsf_profile_is_tsuzuri
-        && !tsf_profile_is_external_tip
-        && is_cjk_ime_lang(fg_lang_id)
-    {
-        let target = if !focus_hwnd.is_null() {
-            focus_hwnd
-        } else {
-            fg_hwnd
-        };
-        query_imm_open_status(target)
-    } else {
-        false
-    };
-
     ForegroundImeContext {
         tsuzuri_tsf_shm_active,
-        tsf_profile_is_tsuzuri,
-        tsf_profile_is_external_tip,
         imm_ime_open,
+        imm_conv_mode,
+        imm_ime_converting,
         fg_lang_id,
+        fg_hkl,
+        fg_pid,
+        fg_tid,
+        shm_pid,
+        shm_tid,
         input_method_override,
     }
 }
@@ -626,12 +633,28 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         session.reset_for_focus_change();
                         let _ = rt.sink.clear_composition();
                     }
-                    // Emit trace record with consumed=false so E2E tests (T-14) can confirm
-                    // the hook observed keys and cleanly passed them through.
+                    debug!(
+                        vk = kb.vkCode,
+                        conflict = conflict.as_str(),
+                        tsuzuri_tsf_shm_active = ime_ctx.tsuzuri_tsf_shm_active,
+                        imm_ime_open = ime_ctx.imm_ime_open,
+                        imm_conv_mode = ?ime_ctx.imm_conv_mode,
+                        imm_ime_converting = ime_ctx.imm_ime_converting,
+                        fg_lang_id = format!("0x{:04x}", ime_ctx.fg_lang_id),
+                        fg_hkl = format!("0x{:x}", ime_ctx.fg_hkl),
+                        fg_pid = ime_ctx.fg_pid,
+                        fg_tid = ime_ctx.fg_tid,
+                        shm_pid = ime_ctx.shm_pid,
+                        shm_tid = ime_ctx.shm_tid,
+                        input_method_override = ?ime_ctx.input_method_override,
+                        "hook passing key through due to active foreground IME"
+                    );
+                    // Emit trace record with consumed=false + diagnostic fields so E2E tests
+                    // (T-14) and user diagnostics can confirm why the hook passed keys through.
                     if let Ok(mut trace_guard) = rt.trace.try_borrow_mut() {
                         if let Some(ref mut recorder) = *trace_guard {
                             let (seq, run_keys) = recorder.begin_received_key();
-                            let _ = recorder.finish_received_key(
+                            let _ = recorder.finish_received_key_with_diag(
                                 seq,
                                 run_keys,
                                 kb.vkCode,
@@ -642,6 +665,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                                 decision,
                                 false,
                                 kb.vkCode == 0x0D,
+                                Some((conflict, ime_ctx)),
                             );
                         }
                     }
@@ -664,7 +688,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     if let Ok(mut trace_guard) = rt.trace.try_borrow_mut() {
                         if let Some(ref mut recorder) = *trace_guard {
                             let (seq, run_keys) = recorder.begin_received_key();
-                            let _ = recorder.finish_received_key(
+                            let _ = recorder.finish_received_key_with_diag(
                                 seq,
                                 run_keys,
                                 kb.vkCode,
@@ -675,6 +699,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                                 decision,
                                 false,
                                 false,
+                                Some((conflict, ime_ctx)),
                             );
                         }
                     }
@@ -704,7 +729,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 if let Some((seq, run_keys)) = trace_seq {
                     if let Ok(mut trace_guard) = rt.trace.try_borrow_mut() {
                         if let Some(ref mut recorder) = *trace_guard {
-                            if let Err(err) = recorder.finish_received_key(
+                            if let Err(err) = recorder.finish_received_key_with_diag(
                                 seq,
                                 run_keys,
                                 kb.vkCode,
@@ -715,6 +740,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                                 decision,
                                 swallow,
                                 event.code == KeyCode::Enter,
+                                Some((conflict, ime_ctx)),
                             ) {
                                 error!(error = %err, "failed to write hook key trace record");
                             }
@@ -862,13 +888,6 @@ impl InputFrontend for Win32HookFrontend {
             None
         };
 
-        // Initialize COM STA on the hook thread so ITfInputProcessorProfileMgr can query
-        // the active TSF keyboard profile without colliding with Tsuzuri TSF or MS-IME.
-        let com_init_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
-        let profile_mgr: Option<ITfInputProcessorProfileMgr> = unsafe {
-            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER).ok()
-        };
-
         HOOK_STATE.with(|cell| {
             *cell.borrow_mut() = Some(HookRuntime {
                 session: session as *mut ImeSession,
@@ -880,7 +899,6 @@ impl InputFrontend for Win32HookFrontend {
                 options: self.options.clone(),
                 trace: shared_trace,
                 focus_tracker: FocusTracker::default(),
-                profile_mgr,
                 cached_override: None,
             });
         });
@@ -892,11 +910,6 @@ impl InputFrontend for Win32HookFrontend {
             HOOK_STATE.with(|cell| {
                 *cell.borrow_mut() = None;
             });
-            if com_init_ok {
-                unsafe {
-                    CoUninitialize();
-                }
-            }
             return Err(FrontendError::Platform(
                 "SetWindowsHookExW(WH_KEYBOARD_LL) returned NULL".to_string(),
             ));
@@ -985,11 +998,6 @@ impl InputFrontend for Win32HookFrontend {
         }
         drop(_tray);
         drop(_guard);
-        if com_init_ok {
-            unsafe {
-                CoUninitialize();
-            }
-        }
         Ok(())
     }
 }
