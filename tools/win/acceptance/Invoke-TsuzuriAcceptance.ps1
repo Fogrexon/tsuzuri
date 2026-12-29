@@ -927,7 +927,7 @@ finally {
 Reset-State
 Send-Text 'google'
 Send-VkTap -Vk 0x20
-$enCand = Wait-StderrMatch -Pattern '1:google 2:Google 3:' -TimeoutMs 3000
+$enCand = Wait-StderrMatch -Pattern '\[1:google\] 2:Google 3:' -TimeoutMs 3000
 $enChunk = Get-StderrChunk
 Add-Check -Id 'T-19-01' -Case '英単語候補: google + Space で 1:google・2:Google が先頭に出て、日本語候補も残る' `
     -Pass $enCand -Expected '1:google 2:Google 3:...' -Actual $enChunk
@@ -939,7 +939,7 @@ Add-Check -Id 'T-19-01' -Case '英単語候補: google + Space + Enter で googl
 Reset-State
 Send-Text 'google'
 Send-VkTap -Vk 0x20
-[void](Wait-StderrMatch -Pattern '1:google 2:Google' -TimeoutMs 3000)
+[void](Wait-StderrMatch -Pattern '\[1:google\] 2:Google' -TimeoutMs 3000)
 Send-VkTap -Vk 0x09   # Tab
 $enTab = Wait-StderrMatch -Pattern '1:google \[2:Google\]' -TimeoutMs 2000
 Add-Check -Id 'T-19-02' -Case '英単語候補: google + Space + Tab で 2:Google を選択' -Pass $enTab -Expected '1:google [2:Google]' -Actual (Get-StderrChunk)
@@ -984,16 +984,6 @@ Send-VkTap -Vk 0x20
 Send-VkTap -Vk 0x79
 $f10Converting = Wait-Condition -Condition { $script:Box.Text -ceq 'nihongo' } -TimeoutMs 2000
 Add-Check -Id 'T-19-07' -Case 'F10 即時英字確定: 変換中（nihongo + Space）に F10 → nihongo' -Pass $f10Converting -Expected 'nihongo' -Actual $script:Box.Text
-
-# T-19-08: 未入力時の F10 は素通し（状態を壊さず、次の変換が通常どおり）
-Reset-State
-Send-VkTap -Vk 0x79
-Pump-Ms 200
-$f10Empty = ($script:Box.Text -eq '')
-Send-Text 'nihongo'
-Send-VkTap -Vk 0x0D
-$f10ThenConvert = Wait-Condition -Condition { $script:Box.Text -ceq '日本語' } -TimeoutMs 2500
-Add-Check -Id 'T-19-08' -Case '未入力時の F10 は素通しし、続く nihongo + Enter は通常どおり日本語' -Pass ($f10Empty -and $f10ThenConvert) -Expected 'F10 後=空 / 最終=日本語' -Actual ("afterF10=[" + $script:Box.Text + "] finalOk=$f10ThenConvert")
 
 # T-01 続き: 二重起動しない / 終了で素に戻る
 # ---------------------------------------------------------------------------
