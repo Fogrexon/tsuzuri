@@ -1,22 +1,23 @@
 # Tsuzuri（つづり）Windows 実機テスト計画
 
-最終更新: 2026-12-27 / 担当: 入力試験
+最終更新: 2026-12-29 / 担当: 入力試験
 
 仕様の正本は `docs/SPEC.md`。本書は SPEC 第5章の合格条件を**Windows 実機で確かめるための手順と合否基準**を定める。
 文言が衝突した場合は SPEC を優先し、本書を直す。
 
-> **実施状況（2026-12-27 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
-> T-01〜T-08（低レベルフック）と T-09（TSF TIP）を実施した。T-01〜T-08・T-13 は 71 項目中 PASS 70 / FAIL 0 / SKIP 1
-> （VSCode がランナーに無い）、T-07 は 91 本すべて PASS で欠け 0。
-> **T-09 は JIS 配列（TSF-19）と未確定下線（TSF-20）を追加した 2026-12-26 の再実行で 20 項目中 PASS 20 / FAIL 0 / SKIP 0**（VSCode 1.151.1、run 51927291770、commit 2c2410d）、詳細は 4.1.4。
+> **実施状況（2026-12-29 更新）**: Windows 実機（GitHub Actions `windows-latest` の対話デスクトップ）で
+> T-01〜T-08（低レベルフック）と T-09（TSF TIP）を実施した。T-01〜T-08・T-13・T-19 は 80 項目中 PASS 79 / FAIL 0 / SKIP 1
+> （VSCode がランナーに無い、run 52426923943、commit ef973c0）、T-07 は 91 本すべて PASS で欠け 0。
+> **T-09 は JIS 配列（TSF-19）・未確定下線（TSF-20）・英単語候補/F10（TSF-21〜25）を含む 25 項目中 PASS 25 / FAIL 0 / SKIP 0**（2026-12-29、run 52426923943、commit ef973c0）、詳細は 4.1.4。
 > **T-13（JIS キーボード配列の記号入力）は 4 チェックすべて PASS**（run 51923984068、commit 4be3aaf）。
 > **T-11I（同梱インストーラ経路）は 25 項目中 PASS 25 / FAIL 0 / SKIP 0**（2026-12-27、run 52138398065、commit ea897e8。T-18-01/02 の連続文・非復唱テストを追加後の再実行。DLL ロック対策後のインストーラを main からビルドして検証）。
-> **T-12（自動アップデート）は 11 項目中 PASS 11 / FAIL 0 / SKIP 0**（2026-12-27、run 52138398065、commit ea897e8）。ロック中 TSF DLL のロールバック・ハッシュ検証修正（`afea0e5`）で T-12-06/09/11 が PASS（4.1.7）。
+> **T-12（自動アップデート）は 11 項目中 PASS 11 / FAIL 0 / SKIP 0**（2026-12-29、run 52426923943、commit ef973c0）。ロック中 TSF DLL のロールバック・ハッシュ検証修正（`afea0e5`）で T-12-06/09/11 が PASS（4.1.7）。
 > **T-10（タスクトレイ常駐・設定画面）は 19 項目中 PASS 18 / FAIL 0 / SKIP 1**（2026-12-28、run 52304713966、commit 99a2371。バージョン表示の T-10-18 PASS、ツールチップの T-10-19 は OS API で取得できず SKIP）、詳細は 4.1.5。
 > **T-11（実モデル: llama.cpp b13712 + 最終 GGUF）は 16 項目中 PASS 16 / FAIL 0 / SKIP 0**（2026-12-27、run 52138398065、commit ea897e8）、詳細は 4.1.6。
-> **T-14〜T-17（IME 競合・Backspace・フォーカス・二重入力）は 25 項目中 PASS 25 / FAIL 0 / SKIP 0**（2026-12-27、run 52142223602、commit 098a2c2。マウスクリック・外部削除・構成中の編集キーの 12 ケースを追加）、詳細は 4.1.8。
+> **T-14〜T-17（IME 競合・Backspace・フォーカス・二重入力）は 26 項目中 PASS 25 / FAIL 1**（2026-12-29、run 52425185682、commit a8abded。T-14-05 の MS-IME A モードは PASS、T-14-01 はフックの IMM 問い合わせ 25ms タイムアウトで 1 キーだけ `process_in_hook` になり FAIL、詳細は 4.1.8）。
 > **T-18（連続文の非復唱・実モデル）は 2 項目中 PASS 2 / FAIL 0 / SKIP 0**（2026-12-27、run 52138398065、commit ea897e8）。フック・TSF とも文A→文B の連続確定で A の復唱なし、詳細は 4.1.9。
-> **回帰（T-01〜T-13 / TSF-01〜20）**: 2026-12-27 の run 52139762445（commit 324c9fa、実装 `adeae64`・`b18d6ec` を含む）で T-01〜T-08・T-13 は 71 項目中 PASS 70 / FAIL 0 / SKIP 1（VSCode なし）。TSF は run 52142223602（commit 098a2c2）で 20/20 PASS、T-12 も 11/11 PASS。T-04 は Backspace の新仕様（変換中は読みから 1 かな削除）に合わせて期待値を更新した。T-10 は run 52099036383（実装 commit afea0e5）で 17/17 PASS。
+> **T-19（英単語候補・F10 即時英字確定）はフック 9 チェックすべて PASS**（2026-12-29、run 52426923943、commit ef973c0）。TSF は TSF-21〜25 で PASS（上記 T-09 25/25）。詳細は 4.1.10。
+> **回帰（T-01〜T-13 / TSF-01〜25）**: 2026-12-29 の run 52426923943（commit ef973c0、実装 `c8d54d6`・`e589903` を含む）で T-01〜T-08・T-13・T-19 は 80 項目中 PASS 79 / FAIL 0 / SKIP 1（VSCode なし）。TSF は 25/25 PASS、T-12 も 11/11 PASS。T-03 は 4 番目の英字候補（`4:nihongo`）を含む 4 候補に期待値を更新した。T-10 は run 52304713966（commit 99a2371）で 19 項目中 PASS 18 / SKIP 1（ツールチップ）。
 
 ---
 
@@ -43,7 +44,7 @@ session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput
 |---|---|---|---|---|
 | T-01 | 起動・常駐・フック導入 | 全アプリ | 一部 | 二重起動しない／常駐し、終了で入力が素の状態に戻る |
 | T-02 | ローマ字→ひらがな基本変換 | メモ帳 | 可 | 20 例すべて期待どおりのひらがな。未知の並びでも必ず何か返る |
-| T-03 | 候補 3 つ・`Tab`/`↑↓` 切替 | メモ帳 | 可 | 候補が常に 3 つ。`Tab`/`↓` で前進、`↑` で後退、巡回する |
+| T-03 | 候補 3 つ・`Tab`/`↑↓` 切替 | メモ帳 | 可 | 日本語候補が常に 3 つ（英単語入力では英字候補も追加され、`nihongo` は `4:nihongo`）。`Tab`/`↓` で前進、`↑` で後退、巡回する |
 | T-04 | `Esc` で確定取消 | メモ帳 | 可 | 候補表示中の `Esc` で生ローマ字に戻る。アプリ側に変換後が残らない。変換中の Backspace は読みから 1 かな削除して構成中へ戻る（SPEC 5.3） |
 | T-05 | `Enter` 確定でアプリに日本語が出る | メモ帳/VSCode/ブラウザ | 可 | 3 アプリで文字化け・脱落・二重挿入なし。カーソル位置が確定位置 |
 | T-06 | タイポ補正の目視確認 | メモ帳 | 半自動 | 異綴り・n/m・促音・小書きが正しく救済。疑わしいフラグが立つ |
@@ -54,8 +55,9 @@ session 2（console Active）で動き、`WH_KEYBOARD_LL` フック・`SendInput
 | T-11 | **実モデル E2E**（llama.cpp + 最終 GGUF） | 検証エディタ／メモ帳 | 可（opt-in） | 固定版の llama-server.exe と最終 GGUF を SHA-256 検証して取得し、サイドカー有効の tsuzuri-win で実モデル変換（nihongo→日本語、ashita→明日）・/metrics 増加・TSF 経由の実モデル変換が成立する。同梱インストーラ経由（T-11I）も別途検証 |
 | T-12 | **自動アップデート E2E** | インストール済みアプリ／TSF | 可（必須ゲート） | 旧→新の自己更新（署名・SHA-256 検証）、設定・学習辞書の保持、更新後の TSF 変換、ロールバック drill、auto_apply の挙動が成立する |
 | T-13 | **JIS キーボード配列の記号入力** | 検証エディタ／メモ帳（TSF） | 可 | US 配列のベースライン（`@` `_`）に加え、KBD106.DLL の JIS 配列で `_ @ [ ] : ; - ^ \` が `_@「」:;ー^\` と崩れずに確定し、JIS でもローマ字変換ができる |
-| T-14〜T-17 | **IME 競合・Backspace・フォーカス・二重入力** | 検証エディタ／メモ帳（TSF） | 可（opt-in） | MS-IME と Tsuzuri TIP / 低レベルフックの競合で二重入力がない、変換中/確定後の Backspace の区別、フォーカス変更・マウスクリック・外部削除（Ctrl+A+Delete）で前の文が混入しない、構成中の Left/Delete/Ctrl+A で未確定を破棄して素通し、前のフォームの文が反復しない |
+| T-14〜T-17 | **IME 競合・Backspace・フォーカス・二重入力** | 検証エディタ／メモ帳（TSF） | 可（opt-in） | MS-IME と Tsuzuri TIP / 低レベルフックの競合で二重入力がない、MS-IME A モードではフックが処理する、変換中/確定後の Backspace の区別、フォーカス変更・マウスクリック・外部削除（Ctrl+A+Delete）で前の文が混入しない、構成中の Left/Delete/Ctrl+A で未確定を破棄して素通し、前のフォームの文が反復しない |
 | T-18 | **連続文の非復唱（実モデル）** | 検証エディタ／メモ帳（TSF） | 可（real-model opt-in） | 実モデル（zenz-v3.2-small-tsuzuri-typo）で同一入力欄・フォーカス移動なしに文A→文B を連続確定し、B に A の文が混入・復唱されない（A は全体で 1 回のみ）。フックと TSF の両方 |
+| T-19 | **英単語候補・F10 即時英字確定** | 検証エディタ／メモ帳（TSF） | 可 | `google`+Space で `google`/`Google` が候補（日本語候補も保持）、Tab/↓ で選択、Enter で確定。`google`+Enter 直接確定、`google`+日本語の混在、F10 で生 ASCII 即時確定（辞書外・ローマ字・変換中）、未入力時は素通し |
 
 T-01〜T-06, T-08, T-09 は SPEC 5.1 / 3.3 の受け入れ確認。T-07 が本計画の追加項目（SPEC 5.3）。
 T-10 は後から追加されたタスクトレイ常駐・設定画面機能の実機確認（計画の追加項目）。
@@ -501,6 +503,17 @@ Backspace 修正（`afea0e5`）後に実行し、2026-12-27 に 13/13 PASS（4.1
 注意: 固定辞書（FixedDummy）ではなく実モデルで検証する。文A・文B の実際の変換結果はモデル依存のため、
 合否は「A が復唱されないこと」で判定し、実測テキストを記録する。
 
+### 2.17 T-19 英単語候補・F10 即時英字確定 E2E の手順
+
+フック経路は `Invoke-TsuzuriAcceptance.ps1`（T-19-01〜07）、TSF 経路は `Invoke-TsfE2E.ps1`（TSF-21〜25）で確認する。
+
+1. `google` + Space → 候補に `1:google` / `2:Google` が先頭に出て、日本語候補も残る（フックは stderr、TSF は候補ポップアップ）。
+   Enter で `google`、Tab/↓ で `Google` を選んで Enter で `Google`。
+2. `google` + Enter の直接確定で `google`。続けて `nihongo` + Enter → `google日本語`（TSF は学習の影響を避けるため
+   `python` + Enter → `python` に続けて `tenki` + Enter → `天気` で `python天気` を確認）。
+3. `fogrex` + F10 → `fogrex`、`nihongo` + F10 → `nihongo`、`nihongo` + Space（変換中）+ F10 → `nihongo`。
+4. 未入力時の F10 は素通し（TSF-25 で確認。フックの WinForms エディタは F10 でメニューループに入るため送らない）。
+
 ---
 
 ## 3. 自動化
@@ -558,7 +571,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 |---|---|---|
 | T-01 | PASS | 起動・常駐、フックが注入を受理（trace 1,322 バイト）。二重起動は 2 つ目が終了（`HasExited=True`）。終了後は `abc` がそのまま出る（フック解除） |
 | T-02 | PASS 20/20 | `niho…` 等 20 例すべて期待のひらがな（Shift+Enter のひらがな確定）。未知の並び `qzxjv` →「ああん」で非空 |
-| T-03 | PASS 11/11 | 変換候補 3 つ（日本語／にほんご／ニホンゴ）、Tab の前進・巡回、↓↑ の前進後退、↑ の先頭→末尾巡回。構成中も 3 候補を Tab/Shift+Tab で巡回。選択候補の確定一致 |
+| T-03 | PASS 11/11 | 変換候補 4 つ（日本語／にほんご／ニホンゴ／英字 nihongo）、Tab の前進・巡回（3→4→1）、↓↑ の前進後退、↑ の先頭→末尾（4:nihongo）巡回。構成中も 3 候補を Tab/Shift+Tab で巡回。選択候補の確定一致 |
 | T-04 | PASS 5/5 | 変換中 Esc → `RAW` で生ローマ字 → Enter で「nihongo」確定。Esc 2 回で破棄され変換後が残らない。変換中 Backspace で読みから 1 かな削除して Composing（`[Tsuzuri:あ] にほん`）、読みを追加して Enter で再変換（日本語） |
 | T-05 | PASS 3/4 | テスト用エディタ・メモ帳・Edge で「nihongo」+ Enter →「日本語」。VSCode はランナーに `code` が無く **SKIP（未実施）** |
 | T-06 | PASS 14/14 | 異綴り si/ti/tu/hu/zi、n/m shimbun、重複 nihhongo、置換 nihongp、転置系 arigatpu/watasih/nhiongo/nihogno の 12 例で `[? cost=…]`（疑わしい）表示と期待ひらがな。sim でも shimbun で `PREEDIT[?]` |
@@ -729,6 +742,10 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   **低レベルフックへ戻す必要はなく、不足は TSF の候補 UI（候補一覧の可視化）だけ**と判断する。
 - 候補 UI は入力実装へ `delegate_work`（再現: run 51534116852 の TSF-08）で依頼し、`ad74dc4` で実装された。
   再実行（run 51822899342）で TSF-08 は PASS になった（上記 2026-12-25）。
+
+- 英単語候補・F10 追加後（2026-12-29、run 52426923943、commit `ef973c0`）: **25/25 PASS**
+  （TSF-21 google 候補表示→google 確定、TSF-22 Down→Google、TSF-23 python+tenki→python天気、TSF-24 F10、TSF-25 未入力 F10 素通し）。
+  既存の TSF-19（JIS 配列）・TSF-20（未確定下線）も PASS。
 
 #### 4.1.5 T-10 タスクトレイ常駐・設定画面 E2E の結果 — 2026-12-25
 
@@ -919,7 +936,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - T-11I: 最終再実行で **25/25 PASS**（T-18-01/02 を含む。2026-12-27、run 52138398065、commit ea897e8。DLL ロック対策 + VC ランタイムの `Delete /REBOOTOK`）。ロックされた DLL は再起動時削除予約のためディスクに残る（許容）。
   同梱インストーラの v0.3.0 のみを検証（他バージョンのアップグレード経路は未実施）。30 字 p95 は参考値で目標 300ms 未達。
   テストは `real-model` ジョブ（opt-in）内で実行される。
-- T-14〜T-17: **25/25 PASS**（2026-12-27、run 52142223602、commit 098a2c2、4.1.8）。実行は `run_ime_interaction=true`（opt-in）。
+- T-14〜T-17: **26 項目中 PASS 25 / FAIL 1**（2026-12-29、run 52425185682、commit a8abded、4.1.8）。FAIL は T-14-01 で、フックの IMM 問い合わせ 25ms タイムアウトにより 1 キーだけ `process_in_hook` になる製品側の一時的な競合（詳細は 4.1.8）。実行は `run_ime_interaction=true`（opt-in）。
   テスト環境の注意（2.15）: ランナーの MS-IME は英数モードで起動するため `VK_CONVERT` でひらがなモードへ切替。フック段は
   PowerShell スレッドを en-US 配列へ一時切替して検証。TSF 段は TIP 継承のためフック段より先に実行。TSF のフォーカス移動では
   A に未確定のひらがなが残る（B への混入なし。T-16 は B への混入のみ判定）。固定辞書に「あした」が無いため T-16 の B は
@@ -933,15 +950,16 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 
 #### 4.1.8 T-14〜T-17 IME 競合・Backspace・フォーカス・二重入力 E2E の結果 — 2026-12-27
 
-- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/52142223602
-- 実行 commit: `098a2c2`（実装 `adeae64`・`b18d6ec` を含む）
-- 結果: **25 項目中 PASS 25 / FAIL 0 / SKIP 0**
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/52425185682
+- 実行 commit: `a8abded`（実装 `c8d54d6`・`e589903` を含む）
+- 結果: **26 項目中 PASS 25 / FAIL 1 / SKIP 0**（FAIL は T-14-01 のみ）
 
 | ID | 合否 | 実測 |
 |---|---|---|
 | T-14-00 | PASS | regsvr32 exit 0、tsuzuri-win フック起動（hookActive=True） |
-| T-14-01 | PASS | フック + MS-IME: edit=[日本語]、Tsuzuri 候補なし、trace 13 キーすべて consumed=false |
-| T-14-02 | PASS | フック + Tsuzuri TIP: edit=[日本語]（1 回のみ）、trace 24 キーすべて consumed=false |
+| T-14-01 | **FAIL** | フック + MS-IME（あモード）: edit=[日本語] だが `I` キー 1 回が `process_in_hook` / consumed=true（`imm_ime_open=false`, `imm_conv_mode=null` の一時的な IMM 問い合わせ失敗）。他キーは `pass_through_external_ime`（open=true, conv=0x0019, converting=true） |
+| T-14-02 | PASS | フック + Tsuzuri TIP: edit=[日本語]（1 回のみ）、consumed=false、`ime_conflict=pass_through_tsuzuri_tsf`、`tsuzuri_tsf_shm_active=true` |
+| T-14-05 | PASS | 日本語環境 (0x0411) MS-IME A モード: edit=[日本語]、8 キーすべて consumed=true、`ime_conflict=process_in_hook`、`imm_ime_open=false`、`imm_conv_mode=null`、`imm_ime_converting=false`、`fg_lang_id=0x0411`、`fg_hkl=0x4110411`、`override=0x0411:ExternalTip` |
 | T-14-03 | PASS | Tsuzuri TIP のみ: edit=[日本語] |
 | T-14-04 | PASS | MS-IME のみ: edit=[日本語]、Tsuzuri 候補なし |
 | T-15-01 | PASS | フック 変換中 Backspace: A=[にほん] |
@@ -981,6 +999,20 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   before/after の空は参考値。合否は最終テキストが `日本語` のみであること（未確定が残れば混ざる）。
 - 追加 12 ケースの初回実行（run 52139762445、commit 324c9fa）は T-17-03 のみ FAIL（`selAfterCtrlA=0`、
   テストエディタが Ctrl+A を処理していなかった）。テスト側を修正（`098a2c2`）して 25/25 PASS。
+- **T-14-01 の FAIL（製品側の一時的な IME 競合）**: `c8d54d6` の実態ベース判定で、フックはキーごとに
+  `SendMessageTimeoutW(IMC_GETOPENSTATUS / IMC_GETCONVERSIONMODE, 25ms)` を IME ウィンドウへ送る。
+  MS-IME が前のキーを処理中だと 25ms を超えてタイムアウトし、`query_imm_status` が `(false, None)` を返して
+  `process_in_hook` になる。保存した T-14 trace では `I` (0x49) の 1 キーだけ
+  `ime_conflict=process_in_hook, imm_ime_open=false, imm_conv_mode=null, consumed=true`、前後の
+  `N/H/O/N/G/O/Space/Enter` は `pass_through_external_ime, open=true, conv=0x0019, converting=true` だった。
+  run 52312167363 では同じ原因で 4 キーが `process_in_hook` になり、確定結果が `人g` に崩れた。
+  最終テキストが `日本語` でも `consumed=true` が 1 回出るため、T-14-01 は PASS にしていない。
+  対策案: タイムアウト時に直前の変換中状態をキャッシュして使う / 再試行する / 失敗時は素通し側へ倒す。
+- `Enable-MsImeHiragana` は `VK_CONVERT` 後に 1000ms 待つよう修正（`c8d54d6` 以降、モード切替が IMM に
+  反映される前に打鍵すると数キーをフックが処理するため）。
+- T-14-05 の A モードでは `VK_NONCONVERT` を送って MS-IME を半角英数にした。`imm_ime_open=false`,
+  `imm_conv_mode=null` でも `imm_ime_converting=false` のため `process_in_hook` になり、`nihongo+Enter` は
+  `日本語` に確定した（`consumed=8/8`）。
 
 #### 4.1.9 T-18 連続文の非復唱（実モデル）E2E の結果 — 2026-12-27
 
@@ -1000,6 +1032,34 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - T-11I の 25/25 PASS には T-18-01/02 を含む。T-11 手動（`Invoke-RealModelE2E.ps1`）も 16/16 PASS。
 - 実モデルの変換結果はモデル依存のため、合否は「A が全体で 1 回だけ（復唱なし）」「B 部分が 4 文字以上」
   「metrics が A/B で増加」で判定し、実測テキストを記録する。
+
+#### 4.1.10 T-19 英単語候補・F10 即時英字確定 E2E の結果 — 2026-12-29
+
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/52426923943
+- 実行 commit: `ef973c0`（実装 `e589903` を含む）
+- 結果: フック **9 チェックすべて PASS**（T-19-01〜07）、TSF **TSF-21〜25 すべて PASS**（TSF 全体 25/25）
+
+| ID | 経路 | 実測 |
+|---|---|---|
+| T-19-01 | フック | google + Space → `[1:google] 2:Google 3:...`（日本語候補も残る）、Enter → google |
+| T-19-02 | フック | Tab → `1:google [2:Google]`、Enter → Google |
+| T-19-03 | フック | google + Enter → google |
+| T-19-04 | フック | google 確定 + nihongo + Enter → google日本語 |
+| T-19-05 | フック | fogrex + F10 → fogrex |
+| T-19-06 | フック | nihongo + F10 → nihongo |
+| T-19-07 | フック | nihongo + Space + F10 → nihongo |
+| TSF-21 | TSF | google + Space → 候補 `1:google 2:Google 3:ごごぇ 4:ゴゴェ`、Enter → google |
+| TSF-22 | TSF | google + Space + Down + Enter → Google |
+| TSF-23 | TSF | python + Enter → python、tenki + Enter → 天気 → python天気 |
+| TSF-24 | TSF | fogrex/nihongo/変換中 nihongo + F10 → それぞれ fogrex/nihongo/nihongo |
+| TSF-25 | TSF | 未入力 F10 → 素通し（edit=[]） |
+
+補足:
+- T-03 は e589903 で `nihongo` の候補に `4:nihongo`（英字）が追加されたため、4 候補に期待値を更新（Tab 3→4→1、↑ は 4 へ）。
+- T-19-08（フックの未入力 F10）は WinForms エディタが F10 でメニューループに入り `DoEvents` が返らないため削除。
+  未入力 F10 の素通しは TSF-25 で確認した。
+- T-19-01 の初回は stderr の選択候補が `[1:google]` と括弧付きなのにパターンを `1:google` にしていたため FAIL
+  （テスト側のパターン誤り）。修正して PASS。
 
 ### 4.2 Linux 上の自己試験（2026-12-24）
 

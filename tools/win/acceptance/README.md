@@ -114,7 +114,8 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-TsfE2E.ps1 `
 - 学習辞書は共有される。`nihongo` を一度 `にほんご` で確定すると以後 `nihongo`+Enter は `にほんご` が優先される
   （TSF-12）。Edge のテストは学習の影響を受けない語（`tenki`）を使う。
 - 候補ポップアップは可視ウィンドウ（EnumWindows）またはアプリの UIA サブツリーで観測できなければ FAIL。
-- 最新の結果は `docs/TESTS.md` 4.1.4（2026-12-26、run 51927291770、commit 2c2410d、VSCode + JIS 配列 TSF-19 + 未確定下線 TSF-20 追加後: PASS 20 / FAIL 0 / SKIP 0）。
+- 最新の結果は `docs/TESTS.md` 4.1.4（2026-12-29、run 52426923943、commit ef973c0、英単語候補・F10 の TSF-21〜25 追加後: **PASS 25 / FAIL 0 / SKIP 0**）。
+  TSF-21〜25: google+Space の候補（google/Google）→Enter、Down→Google、python+tenki の混在、F10 即時英字確定（fogrex/nihongo/変換中）、未入力 F10 素通し。
 
 ### VSCode ポータブル版（TSF-11/14〜18）
 
@@ -299,6 +300,18 @@ auto_apply=true の自動適用、後片付け。結果は `docs/TESTS.md` 4.1.7
 
 注意: テスト用 Ed25519 鍵は毎回生成し、本番の署名鍵（`TSUZURI_UPDATE_SIGNING_KEY`）は使いません。
 
+## T-19 英単語候補・F10 即時英字確定 E2E（`Invoke-TsuzuriAcceptance.ps1` T-19 / `Invoke-TsfE2E.ps1` TSF-21〜25）
+
+`input.english_candidates`（既定 ON）と F10 即時英字確定を、フック（T-19-01〜07）と TSF（TSF-21〜25）で確認する。
+
+- フック: `google` + Space → 候補 `[1:google] 2:Google 3:...`（日本語候補も残る）、Enter → `google`、Tab → `Google`、
+  `google`+Enter → `google`、`google`+`nihongo`+Enter → `google日本語`、`fogrex`/`nihongo`/変換中 `nihongo` + F10 → 生 ASCII。
+  未入力 F10 は WinForms エディタがメニューループに入るためフック側では送らない（TSF-25 で確認）。
+- TSF: `google` + Space の候補ポップアップ（`1:google 2:Google ...`）、Down → `Google`、`python`+`tenki` → `python天気`、
+  F10 即時確定、未入力 F10 素通し。
+- `nihongo` は日本語候補 3 つに加えて `4:nihongo`（英字）が追加されるため、T-03 は 4 候補で判定する。
+- 結果: `docs/TESTS.md` 4.1.10（2026-12-29、run 52426923943、commit ef973c0）。
+
 ## T-14〜T-17 IME 競合・Backspace・フォーカス・二重入力 E2E（`Invoke-ImeInteractionE2E.ps1`）
 
 `windows-acceptance.yml` の `ime-interaction` ジョブ（`run_ime_interaction=true` の opt-in）が実行する。
@@ -309,7 +322,7 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-ImeInteractio
     -OutDir .\results\ime-interaction
 ```
 
-確認項目（25 チェック）: フック+MS-IME / フック+Tsuzuri TSF TIP / TSF のみ / MS-IME のみ（T-14）、
+確認項目（26 チェック）: フック+MS-IME（あモード）/ フック+Tsuzuri TSF TIP / TSF のみ / MS-IME のみ / MS-IME A モードでフックが処理（T-14-05）（T-14）、
 変換中・確定後の Backspace をフックと TSF で（T-15）、フォーカス移動・マウスクリック・構成中の Left/Delete/Ctrl+A で
 前の未確定文が次へ混入しないこと（T-16）、外部削除（Ctrl+A+Delete）や前のフォームの確定文が次の欄で
 反復しないこと（T-17）。結果は `docs/TESTS.md` 4.1.8。
@@ -322,6 +335,9 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-ImeInteractio
 - TSF ケースは子プロセスのメモ帳が TIP を継承するよう、フック段より先に実行する。
 - T-16 の B は固定辞書に無い「あした」ではなく `nihongo`+Enter→日本語 で確認する。TSF では A に未確定の
   ひらがなが残る（B への混入が無いことを合否とする）。
+- T-14-01 は 2026-12-29 時点で **FAIL**（フックの `query_imm_status` が `SendMessageTimeoutW` 25ms タイムアウトで
+  `(false,None)` を返し、MS-IME あモードでも 1 キーだけ `process_in_hook`/consumed=true になる）。
+  詳細と trace は `docs/TESTS.md` 4.1.8。T-14-05（A モード）は PASS。
 - マウスクリックは `SetCursorPos` + `mouse_event` の実マウス入力。TSF は 2 つのメモ帳を横並びにして B をクリックする。
 - WinForms テストエディタは Ctrl+A の SelectAll を標準で処理しないため、KeyDown で SelectAll を実装している
   （フックが Ctrl+A を素通しした時だけ発火）。
