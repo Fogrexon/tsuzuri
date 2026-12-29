@@ -709,6 +709,8 @@ try {
     [void][T14Native]::ActivateKeyboardLayout($editorHklUs, 0)
     Diag ("editor hkl orig=0x{0:X} now=0x{1:X}" -f $editorOrigHkl.ToInt64(), [T14Native]::GetKeyboardLayout(0).ToInt64())
 
+    # T-14 フェーズの trace を保存（フック再起動で上書きされるため）
+    try { Copy-Item -LiteralPath $script:TracePath -Destination (Join-Path $script:OutDir 'tsuzuri-trace-t14.jsonl') -Force } catch { }
     # フックを再起動
     Remove-Item -LiteralPath $script:TracePath, $script:OutLog, $script:ErrLog -ErrorAction SilentlyContinue
     $script:Ime = Start-Process -FilePath $script:Exe -ArgumentList ('--test-accept-injected --test-trace-log "' + $script:TracePath + '"') `

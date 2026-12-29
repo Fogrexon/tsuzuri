@@ -623,15 +623,16 @@ try {
     Add-Check -Id 'TSF-22' -Case 'メモ帳: google + Space + Down + Enter で 2 番目の候補 Google を確定' `
         -Pass ($edit22 -ceq 'Google') -Expected 'Google' -Actual ("edit=[" + $edit22 + "]")
 
-    # --- TSF-23: google + Enter → google、続けて tenki + Enter → 天気（混在） ---
+    # --- TSF-23: python + Enter → python、続けて tenki + Enter → 天気（混在） ---
+    # TSF-22 で google を学習したため、学習の影響を受けない python を使う。
     Clear-AppText -Hwnd $np.MainWindowHandle
-    Send-TextVk 'google'; Pump 300; Send-Tap -Vk 0x0D; Pump 700
+    Send-TextVk 'python'; Pump 300; Send-Tap -Vk 0x0D; Pump 700
     $edit23a = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
     Send-TextVk 'tenki'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
     $edit23 = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
-    Add-Check -Id 'TSF-23' -Case 'メモ帳: google + Enter → google に続けて tenki + Enter → 天気（混在 google天気）' `
-        -Pass (($edit23a -ceq 'google') -and ($edit23 -ceq 'google天気')) -Expected 'google → google天気' `
-        -Actual ("afterGoogle=[" + $edit23a + "] final=[" + $edit23 + "]")
+    Add-Check -Id 'TSF-23' -Case 'メモ帳: python + Enter → python に続けて tenki + Enter → 天気（混在 python天気）' `
+        -Pass (($edit23a -ceq 'python') -and ($edit23 -ceq 'python天気')) -Expected 'python → python天気' `
+        -Actual ("afterPython=[" + $edit23a + "] final=[" + $edit23 + "]")
 
     # --- TSF-24: F10 即時英字確定（辞書外 fogrex / nihongo / 変換中 nihongo） ---
     Clear-AppText -Hwnd $np.MainWindowHandle
