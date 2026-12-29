@@ -527,7 +527,7 @@ Add-Check -Id 'T-03' -Case '構成中: 候補が 3 つ表示される' -Pass $dp
 
 Send-VkTap -Vk 0x20   # Space → 変換開始
 $cand1 = Wait-StderrLiteral -Text '[1:日本語] 2:にほんご 3:ニホンゴ' -TimeoutMs 2000
-Add-Check -Id 'T-03' -Case '変換候補 3 つ（先頭が選択）' -Pass $cand1 -Expected '[1:日本語] 2:にほんご 3:ニホンゴ' -Actual (Get-StderrChunk)
+Add-Check -Id 'T-03' -Case '変換候補 4 つ（日本語 3 + 英字 nihongo、先頭が選択）' -Pass $cand1 -Expected '[1:日本語] 2:にほんご 3:ニホンゴ 4:nihongo' -Actual (Get-StderrChunk)
 
 Send-VkTap -Vk 0x09   # Tab → 2 番目
 $tab1 = Wait-StderrLiteral -Text '1:日本語 [2:にほんご] 3:ニホンゴ'
@@ -537,9 +537,11 @@ Send-VkTap -Vk 0x09   # Tab → 3 番目
 $tab2 = Wait-StderrLiteral -Text '1:日本語 2:にほんご [3:ニホンゴ]'
 Add-Check -Id 'T-03' -Case 'Tab で次へ (3 番目)' -Pass $tab2 -Expected '1:日本語 2:にほんご [3:ニホンゴ]' -Actual (Get-StderrChunk)
 
+Send-VkTap -Vk 0x09   # Tab → 4 番目（英字 nihongo）
+$tab3a = Wait-StderrLiteral -Text '1:日本語 2:にほんご 3:ニホンゴ [4:nihongo]'
 Send-VkTap -Vk 0x09   # Tab → 先頭へ巡回
-$tab3 = Wait-StderrLiteral -Text '[1:日本語] 2:にほんご 3:ニホンゴ'
-Add-Check -Id 'T-03' -Case 'Tab で巡回して先頭へ' -Pass $tab3 -Expected '[1:日本語] 2:にほんご 3:ニホンゴ' -Actual (Get-StderrChunk)
+$tab3 = Wait-StderrLiteral -Text '[1:日本語] 2:にほんご 3:ニホンゴ 4:nihongo'
+Add-Check -Id 'T-03' -Case 'Tab で巡回して先頭へ（3→4 英字→1）' -Pass ($tab3a -and $tab3) -Expected '3→[4:nihongo]→[1:日本語]' -Actual (Get-StderrChunk)
 
 Send-VkTap -Vk 0x0D   # Enter → 確定
 $commit1 = Wait-Condition -Condition { $script:Box.Text -ceq '日本語' } -TimeoutMs 2000
@@ -566,12 +568,12 @@ Reset-State
 Send-Text 'nihongo'
 Send-VkTap -Vk 0x20
 [void](Wait-StderrLiteral -Text '[1:日本語] 2:にほんご 3:ニホンゴ')
-Send-VkTap -Vk 0x26   # Up → 3 (wrap)
-$upWrap = Wait-StderrLiteral -Text '1:日本語 2:にほんご [3:ニホンゴ]'
-Add-Check -Id 'T-03' -Case '↑ で先頭から末尾へ巡回' -Pass $upWrap -Expected '[3:ニホンゴ] 選択' -Actual (Get-StderrChunk)
+Send-VkTap -Vk 0x26   # Up → 4:nihongo (wrap)
+$upWrap = Wait-StderrLiteral -Text '1:日本語 2:にほんご 3:ニホンゴ [4:nihongo]'
+Add-Check -Id 'T-03' -Case '↑ で先頭から末尾（4:nihongo）へ巡回' -Pass $upWrap -Expected '[4:nihongo] 選択' -Actual (Get-StderrChunk)
 Send-VkTap -Vk 0x0D
-$commit3 = Wait-Condition -Condition { $script:Box.Text -ceq 'ニホンゴ' } -TimeoutMs 2000
-Add-Check -Id 'T-03' -Case '↑→Enter は末尾候補を確定' -Pass $commit3 -Expected 'ニホンゴ' -Actual $script:Box.Text
+$commit3 = Wait-Condition -Condition { $script:Box.Text -ceq 'nihongo' } -TimeoutMs 2000
+Add-Check -Id 'T-03' -Case '↑→Enter は末尾候補（英字 nihongo）を確定' -Pass $commit3 -Expected 'nihongo' -Actual $script:Box.Text
 
 # 構成中（変換前）の Tab / Shift+Tab による候補切替
 Reset-State
