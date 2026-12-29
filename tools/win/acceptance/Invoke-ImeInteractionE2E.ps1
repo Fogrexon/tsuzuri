@@ -420,8 +420,15 @@ try {
         $popupBefore = Has-TsuzuriPopup
         Send-Tap -Vk 0x20; Pump 500
         $popupDuring = Has-TsuzuriPopup
-        Send-Tap -Vk 0x0D; Pump 700
-        $txt = [T14Native]::GetEditText($np.Hwnd)
+        Send-Tap -Vk 0x0D
+        # MS-IME の確定テキストは TSF 経由で少し遅れて反映されることがあるため、出るまで最大 3 秒待つ
+        $txt = ''
+        $swT14 = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($swT14.ElapsedMilliseconds -lt 3000) {
+            Pump 100
+            $txt = [T14Native]::GetEditText($np.Hwnd)
+            if ($txt -match '日本語') { break }
+        }
         Save-Shot -Name 't14-msime-hook.png'
         $keys = @(Get-TraceKeys -TracePath $script:TracePath) | Select-Object -Skip $keysBefore
         $consumed = @($keys | Where-Object { $_.consumed -eq $true }).Count
