@@ -163,7 +163,7 @@ pub fn build_popup_model(
                 view.preedit_text()
             };
 
-            let rows: Vec<CandidateRow> = view
+            let mut rows: Vec<CandidateRow> = view
                 .romaji_candidates
                 .iter()
                 .enumerate()
@@ -182,10 +182,20 @@ pub fn build_popup_model(
                 })
                 .collect();
 
+            if let Some(ref eng) = view.composing_english_candidate {
+                let eng_idx = view.romaji_candidates.len();
+                rows.push(CandidateRow {
+                    number: eng_idx + 1,
+                    text: eng.clone(),
+                    badge: Some("[英字]".to_string()),
+                    selected: !view.showing_raw_romaji && view.selected_romaji_index == eng_idx,
+                });
+            }
+
             let footer_hint = if view.showing_raw_romaji {
                 "Enter:生ローマ字確定  Esc:破棄  文字入力:再開"
             } else {
-                "Tab/↑↓:3候補  Space:変換  Enter:確定  Esc:生ローマ字"
+                "Tab/↑↓:候補  Space:変換  Enter:確定  F10:英字"
             };
 
             PopupRenderModel {
@@ -207,6 +217,7 @@ pub fn build_popup_model(
                 .map(|(idx, cand)| {
                     let badge = cand.annotation.as_deref().map(|ann| match ann {
                         "learned" => "[学習]".to_string(),
+                        "english" => "[英字]".to_string(),
                         "dummy" => "[dummy]".to_string(),
                         other => format!("[{other}]"),
                     });
@@ -226,7 +237,7 @@ pub fn build_popup_model(
                 suspicious_badge,
                 raw_mode: false,
                 rows,
-                footer_hint: "Space/Tab/↑↓:候補  Enter:確定  Esc:生ローマ字",
+                footer_hint: "Space/Tab/↑↓:候補  Enter:確定  F10:英字  Esc:生ローマ字",
                 sidecar_badge: sidecar_status.map(str::to_string),
             }
         }
@@ -318,5 +329,21 @@ mod tests {
         assert!(m_conv.visible);
         assert_eq!(m_conv.rows[0].text, "返還");
         assert_eq!(m_conv.rows[0].badge.as_deref(), Some("[学習]"));
+
+        // English word "google": Composing shows 4th [英字] row, Space shows [英字] at top
+        let mut eng_session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        for ch in "google".chars() {
+            eng_session.handle_key(KeyEvent::char(ch));
+        }
+        let m_eng_comp = build_popup_model(&eng_session.view(), None);
+        assert_eq!(m_eng_comp.rows.len(), 4);
+        assert_eq!(m_eng_comp.rows[3].text, "google");
+        assert_eq!(m_eng_comp.rows[3].badge.as_deref(), Some("[英字]"));
+
+        eng_session.handle_key(KeyEvent::key(KeyCode::Space));
+        let m_eng_conv = build_popup_model(&eng_session.view(), None);
+        assert_eq!(m_eng_conv.rows[0].text, "google");
+        assert_eq!(m_eng_conv.rows[0].badge.as_deref(), Some("[英字]"));
+        assert!(m_eng_conv.rows.iter().any(|r| r.text == "Google"));
     }
 }

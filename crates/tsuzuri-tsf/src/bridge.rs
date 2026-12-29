@@ -134,6 +134,7 @@ impl TsfTipCore {
         let session = ImeSession::new(engine)
             .with_enter_behavior(cfg.input.enter_behavior)
             .with_max_candidates(cfg.input.max_candidates)
+            .with_english_candidates(cfg.input.english_candidates)
             .with_use_left_context(cfg.engine.use_left_context)
             .with_learning_dictionary(learning);
         Self { session }
@@ -477,5 +478,67 @@ mod tests {
         assert!(!eaten);
         assert_eq!(ops, vec![TsfEditOp::ClearComposition]);
         assert_eq!(tip.session().phase(), ImePhase::Empty);
+    }
+
+    #[test]
+    fn tsf_english_word_candidates_f10_and_mixed_japanese_flow() {
+        let session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        let mut tip = TsfTipCore::new(session);
+
+        // F10 when empty is NOT eaten
+        let f10 = translate_tsf_vk(0x79, Modifiers::none()).unwrap();
+        assert!(!tip.will_eat_key(f10));
+
+        // Type "google" -> Space -> Enter commits "google"
+        for vk in [0x47u16, 0x4F, 0x4F, 0x47, 0x4C, 0x45] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            assert!(tip.will_eat_key(ev));
+            let _ = tip.process_key(ev).unwrap();
+        }
+        let space = translate_tsf_vk(0x20, Modifiers::none()).unwrap();
+        let (eaten, ops) = tip.process_key(space).unwrap();
+        assert!(eaten);
+        assert_eq!(ops, vec![TsfEditOp::SetComposition("google".to_string())]);
+
+        let enter = translate_tsf_vk(0x0D, Modifiers::none()).unwrap();
+        let (eaten, ops) = tip.process_key(enter).unwrap();
+        assert!(eaten);
+        assert_eq!(
+            ops,
+            vec![
+                TsfEditOp::CommitText("google".to_string()),
+                TsfEditOp::ClearComposition,
+            ]
+        );
+
+        // Immediately continue typing Japanese "nihongo" + Enter -> "日本語"
+        for vk in [0x4Eu16, 0x49, 0x48, 0x4F, 0x4E, 0x47, 0x4F] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            let _ = tip.process_key(ev).unwrap();
+        }
+        let (_, ops) = tip.process_key(enter).unwrap();
+        assert_eq!(
+            ops,
+            vec![
+                TsfEditOp::CommitText("日本語".to_string()),
+                TsfEditOp::ClearComposition,
+            ]
+        );
+
+        // Type unknown ASCII "fogrex" + F10 -> commits "fogrex" directly
+        for vk in [0x46u16, 0x4F, 0x47, 0x52, 0x45, 0x58] {
+            let ev = translate_tsf_vk(vk, Modifiers::none()).unwrap();
+            let _ = tip.process_key(ev).unwrap();
+        }
+        assert!(tip.will_eat_key(f10));
+        let (eaten, ops) = tip.process_key(f10).unwrap();
+        assert!(eaten);
+        assert_eq!(
+            ops,
+            vec![
+                TsfEditOp::CommitText("fogrex".to_string()),
+                TsfEditOp::ClearComposition,
+            ]
+        );
     }
 }

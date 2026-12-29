@@ -52,6 +52,11 @@ enter_behavior = "convert_and_commit"
 # 1回の変換で要求する最大候補数
 max_candidates = 5
 
+# ASCII 英単語・英字をそのまま変換候補へ含めるか（既定: true）
+# - 組み込み英単語辞書（SCOWL + 主要 IT/ブランド語）に一致する語は優先候補として上位に表示します。
+# - 辞書にない製品名等も候補末尾の [英字] として選択でき、F10 キーでいつでも即時に生英字確定できます。
+english_candidates = true
+
 [learning]
 # 確定した（ローマ字列 → 日本語）のユーザー学習辞書を有効にするか（既定: true）
 enabled = true

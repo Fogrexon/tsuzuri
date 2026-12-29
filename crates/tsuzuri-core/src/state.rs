@@ -9,6 +9,10 @@
 
 use crate::config::EnterBehavior;
 use crate::converter::{ConversionCandidate, ConversionEngine, ConversionRequest};
+use crate::english_dict::{
+    build_english_candidates, classify_english_placement, is_english_candidate_eligible,
+    lookup_english_word, EnglishPlacement,
+};
 use crate::learning::LearningDictionary;
 use crate::romaji::{RomajiCandidate, RomajiConverter, RomajiLatticeResult};
 
@@ -63,6 +67,8 @@ pub enum KeyCode {
     Convert,
     /// Dedicated Japanese 無変換 (NonConvert) key.
     NonConvert,
+    /// Immediate half-width ASCII commit (`F10`, MS-IME compatible).
+    F10,
     /// IME on/off toggle (半角/全角, Ctrl+Space, Alt+`).
     ToggleIme,
 }
@@ -122,7 +128,11 @@ pub struct CompositionView {
     pub hiragana: String,
     /// Top 3 weighted lattice DP Hiragana candidates (populated while non-empty).
     pub romaji_candidates: Vec<RomajiCandidate>,
-    /// Currently highlighted index inside `romaji_candidates` (0..3).
+    /// Optional direct ASCII / English candidate shown as an extra slot during `Composing`
+    /// when the typed ASCII word matches the English dictionary or explicit uppercase.
+    pub composing_english_candidate: Option<String>,
+    /// Currently highlighted index inside `romaji_candidates` (0..3, or 3 when selecting
+    /// `composing_english_candidate`).
     pub selected_romaji_index: usize,
     /// `true` when the lattice DP best cost > 0.0 (SPEC.md §3.3).
     pub is_suspicious: bool,
@@ -144,6 +154,10 @@ impl CompositionView {
             ImePhase::Composing => {
                 if self.showing_raw_romaji {
                     self.raw_romaji.clone()
+                } else if self.selected_romaji_index == self.romaji_candidates.len() {
+                    self.composing_english_candidate
+                        .clone()
+                        .unwrap_or_else(|| self.hiragana.clone())
                 } else {
                     self.hiragana.clone()
                 }
@@ -207,6 +221,7 @@ pub struct ImeSession {
     selected_index: usize,
     live_left_context: Option<String>,
     use_left_context: bool,
+    english_candidates: bool,
     enter_behavior: EnterBehavior,
     max_candidates: usize,
     learning: LearningDictionary,
@@ -226,11 +241,21 @@ impl ImeSession {
             selected_index: 0,
             live_left_context: None,
             use_left_context: false,
+            english_candidates: true,
             enter_behavior: EnterBehavior::ConvertAndCommit,
             max_candidates: 5,
             learning: LearningDictionary::in_memory(),
             engine,
         }
+    }
+
+    pub fn with_english_candidates(mut self, enabled: bool) -> Self {
+        self.english_candidates = enabled;
+        self
+    }
+
+    pub fn english_candidates(&self) -> bool {
+        self.english_candidates
     }
 
     pub fn with_use_left_context(mut self, enabled: bool) -> Self {
@@ -324,12 +349,34 @@ impl ImeSession {
             .unwrap_or(false)
     }
 
+    fn current_composing_english_candidate(&self) -> Option<String> {
+        if !self.english_candidates || self.phase != ImePhase::Composing {
+            return None;
+        }
+        let raw = self.romaji.raw();
+        if !is_english_candidate_eligible(raw) {
+            return None;
+        }
+        let lookup = lookup_english_word(raw);
+        let explicit_upper = raw.len() >= 2 && raw.bytes().any(|b| b.is_ascii_uppercase());
+        if lookup.in_dictionary || explicit_upper {
+            Some(raw.to_string())
+        } else {
+            None
+        }
+    }
+
+    fn composing_slot_count(&self) -> usize {
+        3 + usize::from(self.current_composing_english_candidate().is_some())
+    }
+
     pub fn view(&self) -> CompositionView {
         let romaji_candidates = self
             .lattice_result
             .as_ref()
             .map(|r| r.candidates.to_vec())
             .unwrap_or_default();
+        let composing_english_candidate = self.current_composing_english_candidate();
 
         CompositionView {
             mode: self.mode,
@@ -337,6 +384,7 @@ impl ImeSession {
             raw_romaji: self.romaji.raw().to_string(),
             hiragana: self.current_hiragana(),
             romaji_candidates,
+            composing_english_candidate,
             selected_romaji_index: self.selected_romaji_index,
             is_suspicious: self.current_is_suspicious(),
             best_romaji_cost: self.current_best_cost(),
@@ -476,16 +524,19 @@ impl ImeSession {
                 }
                 ImeAction::Updated(self.view())
             }
-            // Tab / Down / Up cycle through the 3 weighted-lattice DP Hiragana candidates (SPEC.md §3.3).
+            // Tab / Down / Up cycle through the 3 weighted-lattice DP Hiragana candidates
+            // (plus the optional 4th direct ASCII/English candidate when matched).
             KeyCode::Down => {
                 self.showing_raw_romaji = false;
-                self.selected_romaji_index = (self.selected_romaji_index + 1) % 3;
+                let total = self.composing_slot_count();
+                self.selected_romaji_index = (self.selected_romaji_index + 1) % total;
                 ImeAction::Updated(self.view())
             }
             KeyCode::Up => {
                 self.showing_raw_romaji = false;
+                let total = self.composing_slot_count();
                 self.selected_romaji_index = if self.selected_romaji_index == 0 {
-                    2
+                    total - 1
                 } else {
                     self.selected_romaji_index - 1
                 };
@@ -493,16 +544,26 @@ impl ImeSession {
             }
             KeyCode::Tab => {
                 self.showing_raw_romaji = false;
+                let total = self.composing_slot_count();
                 if event.modifiers.shift {
                     self.selected_romaji_index = if self.selected_romaji_index == 0 {
-                        2
+                        total - 1
                     } else {
                         self.selected_romaji_index - 1
                     };
                 } else {
-                    self.selected_romaji_index = (self.selected_romaji_index + 1) % 3;
+                    self.selected_romaji_index = (self.selected_romaji_index + 1) % total;
                 }
                 ImeAction::Updated(self.view())
+            }
+            // F10: immediate raw ASCII commit (MS-IME compatible half-width alphanumeric).
+            KeyCode::F10 if !event.modifiers.shift && !event.modifiers.ctrl && !event.modifiers.alt => {
+                let text = self.romaji.raw().to_string();
+                self.reset_composition();
+                ImeAction::Commit {
+                    text,
+                    view: self.view(),
+                }
             }
             // Esc: first press reverts to raw romaji; second press clears composition (SPEC.md §3.3).
             KeyCode::Escape => {
@@ -533,6 +594,16 @@ impl ImeSession {
             KeyCode::Enter => {
                 if self.showing_raw_romaji {
                     let text = self.romaji.raw().to_string();
+                    self.reset_composition();
+                    ImeAction::Commit {
+                        text,
+                        view: self.view(),
+                    }
+                } else if self.selected_romaji_index == 3
+                    && self.current_composing_english_candidate().is_some()
+                {
+                    let text = self.romaji.raw().to_string();
+                    self.learning.record(&text, &text);
                     self.reset_composition();
                     ImeAction::Commit {
                         text,
@@ -597,6 +668,16 @@ impl ImeSession {
                     .map(|c| c.text.clone())
                     .unwrap_or_else(|| self.current_hiragana());
                 self.learning.record(&raw, &text);
+                self.reset_composition();
+                ImeAction::Commit {
+                    text,
+                    view: self.view(),
+                }
+            }
+            KeyCode::F10
+                if !event.modifiers.shift && !event.modifiers.ctrl && !event.modifiers.alt =>
+            {
+                let text = self.romaji.raw().to_string();
                 self.reset_composition();
                 ImeAction::Commit {
                     text,
@@ -692,18 +773,78 @@ impl ImeSession {
         // Still invoke engine unless engine is skipped, or merge learned ahead of engine candidates.
         match self.engine.convert(&req) {
             Ok(result) => {
-                let mut merged: Vec<ConversionCandidate> = Vec::with_capacity(self.max_candidates);
+                let mut jp_cands: Vec<ConversionCandidate> =
+                    Vec::with_capacity(self.max_candidates);
                 for text in learned {
-                    if !merged.iter().any(|c| c.text == text) {
-                        merged.push(ConversionCandidate::with_annotation(text, "learned"));
+                    if !jp_cands.iter().any(|c| c.text == text) {
+                        jp_cands.push(ConversionCandidate::with_annotation(text, "learned"));
                     }
                 }
+                let learned_count = jp_cands.len();
                 for cand in result.candidates {
-                    if !merged.iter().any(|c| c.text == cand.text) {
-                        merged.push(cand);
+                    if !jp_cands.iter().any(|c| c.text == cand.text) {
+                        jp_cands.push(cand);
                     }
                 }
-                merged.truncate(self.max_candidates.max(1));
+                jp_cands.truncate(self.max_candidates.max(1));
+
+                let mut merged: Vec<ConversionCandidate> =
+                    Vec::with_capacity(jp_cands.len() + 2);
+                let push_unique =
+                    |dst: &mut Vec<ConversionCandidate>, cand: ConversionCandidate| {
+                        if !dst.iter().any(|c| c.text == cand.text) {
+                            dst.push(cand);
+                        }
+                    };
+
+                if self.english_candidates && is_english_candidate_eligible(&raw_romaji) {
+                    let lookup = lookup_english_word(&raw_romaji);
+                    let placement = classify_english_placement(&raw_romaji, best_cost, lookup);
+                    let eng_cands: Vec<ConversionCandidate> =
+                        build_english_candidates(&raw_romaji, lookup)
+                            .into_iter()
+                            .map(|t| ConversionCandidate::with_annotation(t, "english"))
+                            .collect();
+
+                    match placement {
+                        EnglishPlacement::PromoteTop => {
+                            // User-learned entries stay ahead of automatic English promotion.
+                            for c in jp_cands.iter().take(learned_count).cloned() {
+                                push_unique(&mut merged, c);
+                            }
+                            for c in eng_cands {
+                                push_unique(&mut merged, c);
+                            }
+                            for c in jp_cands.into_iter().skip(learned_count) {
+                                push_unique(&mut merged, c);
+                            }
+                        }
+                        EnglishPlacement::SecondAfterTopJapanese => {
+                            // Keep top Japanese/learned candidate at #1, place English at #2.
+                            let split = learned_count.max(1).min(jp_cands.len());
+                            for c in jp_cands.iter().take(split).cloned() {
+                                push_unique(&mut merged, c);
+                            }
+                            for c in eng_cands {
+                                push_unique(&mut merged, c);
+                            }
+                            for c in jp_cands.into_iter().skip(split) {
+                                push_unique(&mut merged, c);
+                            }
+                        }
+                        EnglishPlacement::AppendEnd => {
+                            // Preserve all Japanese candidates and append raw ASCII at the end.
+                            for c in jp_cands {
+                                push_unique(&mut merged, c);
+                            }
+                            for c in eng_cands {
+                                push_unique(&mut merged, c);
+                            }
+                        }
+                    }
+                } else {
+                    merged = jp_cands;
+                }
 
                 if merged.is_empty() {
                     return ImeAction::ConversionError {
@@ -1298,5 +1439,190 @@ mod tests {
             ImeAction::Commit { text, .. } => assert_eq!(text, "綴り"),
             other => panic!("expected Commit(綴り), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn english_dictionary_words_appear_as_top_candidates_and_keep_japanese_candidates() {
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+
+        // "google" -> Space shows "google" and "Google" ahead of Japanese candidates,
+        // without dropping Japanese candidates.
+        type_ascii(&mut session, "google");
+        assert_eq!(session.view().composing_english_candidate.as_deref(), Some("google"));
+
+        match session.handle_key(KeyEvent::key(KeyCode::Space)) {
+            ImeAction::Updated(view) => {
+                assert_eq!(view.phase, ImePhase::Converting);
+                let texts: Vec<&str> = view.candidates.iter().map(|c| c.text.as_str()).collect();
+                assert_eq!(texts[0], "google");
+                assert_eq!(texts[1], "Google");
+                assert_eq!(view.candidates[0].annotation.as_deref(), Some("english"));
+                assert!(
+                    texts.len() >= 3,
+                    "Japanese candidates must remain present alongside English: {texts:?}"
+                );
+            }
+            other => panic!("expected Updated(Converting), got {other:?}"),
+        }
+
+        // Tab selects "Google" and Enter commits "Google".
+        session.handle_key(KeyEvent::key(KeyCode::Tab));
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "Google"),
+            other => panic!("expected Commit(Google), got {other:?}"),
+        }
+
+        // Fresh session: typing "python", "github", "wifi" + Enter commits exact English directly.
+        for word in ["google", "python", "github", "wifi"] {
+            let mut s = ImeSession::new(Box::new(FixedDummyEngine::new()));
+            type_ascii(&mut s, word);
+            match s.handle_key(KeyEvent::key(KeyCode::Enter)) {
+                ImeAction::Commit { text, .. } => assert_eq!(text, word),
+                other => panic!("expected Commit({word}), got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn composing_tab_can_select_english_candidate_and_enter_commits_it() {
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        type_ascii(&mut session, "google");
+        assert_eq!(session.view().selected_romaji_index, 0);
+
+        // 3 DP candidates (0, 1, 2) + 4th [英字] slot (3)
+        session.handle_key(KeyEvent::key(KeyCode::Tab)); // 1
+        session.handle_key(KeyEvent::key(KeyCode::Tab)); // 2
+        session.handle_key(KeyEvent::key(KeyCode::Tab)); // 3 -> "google"
+        assert_eq!(session.view().selected_romaji_index, 3);
+        assert_eq!(session.view().preedit_text(), "google");
+
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, view } => {
+                assert_eq!(text, "google");
+                assert_eq!(view.phase, ImePhase::Empty);
+            }
+            other => panic!("expected Commit(google), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_ascii_brand_is_appended_to_converting_candidates_and_selectable() {
+        // Even with tight max_candidates = 3, Japanese candidates remain AND raw ASCII is appended.
+        let mut session =
+            ImeSession::new(Box::new(FixedDummyEngine::new())).with_max_candidates(3);
+        type_ascii(&mut session, "fogrex");
+
+        let view = match session.handle_key(KeyEvent::key(KeyCode::Space)) {
+            ImeAction::Updated(v) => v,
+            other => panic!("expected Updated, got {other:?}"),
+        };
+        let last_idx = view.candidates.len() - 1;
+        assert_eq!(view.candidates[last_idx].text, "fogrex");
+        assert_eq!(
+            view.candidates[last_idx].annotation.as_deref(),
+            Some("english")
+        );
+        // Up wraps directly from 0 to the appended raw ASCII candidate at the end.
+        session.handle_key(KeyEvent::key(KeyCode::Up));
+        assert_eq!(session.view().selected_index, last_idx);
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "fogrex"),
+            other => panic!("expected Commit(fogrex), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn f10_immediately_commits_raw_ascii_and_passes_through_when_empty() {
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        // Empty -> PassThrough
+        assert_eq!(
+            session.handle_key(KeyEvent::key(KeyCode::F10)),
+            ImeAction::PassThrough
+        );
+
+        // Composing -> immediate raw ASCII commit (even for Japanese romaji or unknown word)
+        type_ascii(&mut session, "mytool");
+        match session.handle_key(KeyEvent::key(KeyCode::F10)) {
+            ImeAction::Commit { text, view } => {
+                assert_eq!(text, "mytool");
+                assert_eq!(view.phase, ImePhase::Empty);
+            }
+            other => panic!("expected Commit(mytool), got {other:?}"),
+        }
+
+        // Converting -> immediate raw ASCII commit
+        type_ascii(&mut session, "nihongo");
+        session.handle_key(KeyEvent::key(KeyCode::Space));
+        assert_eq!(session.phase(), ImePhase::Converting);
+        match session.handle_key(KeyEvent::key(KeyCode::F10)) {
+            ImeAction::Commit { text, view } => {
+                assert_eq!(text, "nihongo");
+                assert_eq!(view.phase, ImePhase::Empty);
+            }
+            other => panic!("expected Commit(nihongo), got {other:?}"),
+        }
+
+        // F10 must NOT pollute learning dictionary: next "nihongo"+Enter still commits "日本語"!
+        type_ascii(&mut session, "nihongo");
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "日本語"),
+            other => panic!("expected Commit(日本語), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mixed_english_and_japanese_flow_and_english_candidates_toggle() {
+        let mut session = ImeSession::new(Box::new(FixedDummyEngine::new()));
+
+        // Flow 1: "google" + Enter -> "google", immediately followed by "nihongo" + Enter -> "日本語"
+        type_ascii(&mut session, "google");
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "google"),
+            other => panic!("expected Commit(google), got {other:?}"),
+        }
+        type_ascii(&mut session, "nihongo");
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "日本語"),
+            other => panic!("expected Commit(日本語), got {other:?}"),
+        }
+
+        // Flow 2: "google" + Space -> start typing "tenki" -> auto-commits "google" and composes "てんき"
+        type_ascii(&mut session, "google");
+        session.handle_key(KeyEvent::key(KeyCode::Space));
+        match session.handle_key(KeyEvent::char('t')) {
+            ImeAction::Commit { text, view } => {
+                assert_eq!(text, "google");
+                assert_eq!(view.phase, ImePhase::Composing);
+                assert_eq!(view.raw_romaji, "t");
+            }
+            other => panic!("expected Commit(google) + Composing, got {other:?}"),
+        }
+        type_ascii(&mut session, "enki");
+        match session.handle_key(KeyEvent::key(KeyCode::Enter)) {
+            ImeAction::Commit { text, .. } => assert_eq!(text, "天気"),
+            other => panic!("expected Commit(天気), got {other:?}"),
+        }
+
+        // Ambiguous Japanese-valid English word ("make"): Enter commits Japanese, Space offers "make" at #2
+        let mut amb = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        type_ascii(&mut amb, "make");
+        let view = match amb.handle_key(KeyEvent::key(KeyCode::Space)) {
+            ImeAction::Updated(v) => v,
+            other => panic!("expected Updated, got {other:?}"),
+        };
+        assert_eq!(view.candidates[0].text, "まけ");
+        assert_eq!(view.candidates[1].text, "make");
+        assert_eq!(view.candidates[1].annotation.as_deref(), Some("english"));
+
+        // Disabling english_candidates removes English candidates from Converting & Composing
+        let mut disabled =
+            ImeSession::new(Box::new(FixedDummyEngine::new())).with_english_candidates(false);
+        type_ascii(&mut disabled, "google");
+        assert!(disabled.view().composing_english_candidate.is_none());
+        let view = match disabled.handle_key(KeyEvent::key(KeyCode::Space)) {
+            ImeAction::Updated(v) => v,
+            other => panic!("expected Updated, got {other:?}"),
+        };
+        assert!(!view.candidates.iter().any(|c| c.text == "google"));
     }
 }

@@ -177,6 +177,7 @@ fn main() -> ExitCode {
                        TSUZURI_USE_LEFT_CONTEXT     true | false (default: false; enable only for left-context-trained models)\n\
                        TSUZURI_API_KEY              Optional Bearer token (never logged)\n\
                        TSUZURI_ENTER_BEHAVIOR       convert_and_commit | commit_hiragana\n\
+                       TSUZURI_ENGLISH_CANDIDATES   true | false (default: true; direct ASCII/English word candidates)\n\
                        TSUZURI_LEARNING_ENABLED     true | false (default: true)\n\
                        TSUZURI_LEARNING_PATH        Custom path for learning.json\n\
                        TSUZURI_SIDECAR_ENABLED      1 | true to auto-start managed llama.cpp sidecar\n\
@@ -356,12 +357,14 @@ fn main() -> ExitCode {
     let mut session = ImeSession::new(engine)
         .with_enter_behavior(config.input.enter_behavior)
         .with_max_candidates(config.input.max_candidates)
+        .with_english_candidates(config.input.english_candidates)
         .with_use_left_context(config.engine.use_left_context)
         .with_learning_dictionary(learning);
 
     info!(
         engine = session.engine_name(),
         enter_behavior = ?config.input.enter_behavior,
+        english_candidates = config.input.english_candidates,
         use_left_context = config.engine.use_left_context,
         learning_enabled = learning_enabled,
         sidecar_status = ?sidecar_mgr.as_ref().map(|m| m.status().to_string()),

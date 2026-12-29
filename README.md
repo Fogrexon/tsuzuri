@@ -12,6 +12,7 @@ tsuzuri (Cargo workspace)
 ├── crates/tsuzuri-core   # OS 非依存コア（Linux で cargo test 可・Windows 依存ゼロ）
 │   ├── romaji.rs         # 重み付き格子 DP ローマ字→ひらがな変換（3候補・疑わしい判定）
 │   ├── romaji_variants.rs# 明示的な異綴り表（ヘボン/訓令・n/m・長音・促音・小書き分離）
+│   ├── english_dict.rs   # 組み込み英単語・主要IT/ブランド語辞書（SCOWL由来、英字候補優先判定）
 │   ├── learning.rs       # ユーザー学習辞書（確定したローマ字→日本語を優先・無効化可）
 │   ├── sidecar.rs        # llama.cpp サイドカー自動起動・死活監視/再起動・SHA-256 検証付き自動DL
 │   ├── updater.rs        # 署名付き自動更新コア（latest.json/sig Ed25519検証・SHA-256・SemVer・ロールバック）
@@ -83,6 +84,7 @@ Tsuzuri のコード内には **既定のエンドポイント URL・既定の�
    - `TSUZURI_API_KEY`: 認証が必要な場合の Bearer トークン（設定ファイルに直書きせず環境変数推奨。ログには出力しません）
    - `TSUZURI_TIMEOUT_MS`: HTTP タイムアウト（既定 `5000`）
    - `TSUZURI_ENTER_BEHAVIOR`: `convert_and_commit`（既定）または `commit_hiragana`
+   - `TSUZURI_ENGLISH_CANDIDATES`: ASCII 英単語・直接英字候補の有効/無効（`true` / `false`、既定 `true`）
    - `TSUZURI_LEARNING_ENABLED`: 学習辞書の有効/無効（`true` / `false`、既定 `true`）
    - `TSUZURI_LEARNING_PATH`: 学習辞書の保存先パス（未指定時は OS のユーザーデータディレクトリ）
    - `TSUZURI_SIDECAR_ENABLED` / `TSUZURI_SIDECAR_BIN` / `TSUZURI_SIDECAR_MODEL_PATH` / `TSUZURI_SIDECAR_MODEL_URL` / `TSUZURI_SIDECAR_MODEL_SHA256` / `TSUZURI_SIDECAR_PORT`: `llama.cpp` サイドカー自動管理・モデル自動ダウンロード設定（既定 OFF）
@@ -169,9 +171,10 @@ cargo check --workspace --target x86_64-pc-windows-gnu
 2. メモ帳などの任意アプリにフォーカスを移し、ローマ字を入力します（例: `nihongo` → `Enter` で「日本語」、`tsuzuri` → `Space` で候補選択 → `Enter` で確定）。
 3. キー操作:
    - `半角/全角` または `Ctrl+Space` または `Alt+\``: 日本語入力 / 直接入力の切替
-   - `Tab` / `↑` / `↓`: 候補切替（`Composing` 中は重み付き格子 DP の3候補切替、`Converting` 中は変換候補切替）
-   - `Space` / `変換`: 変換開始・次候補へ移動
+   - `Tab` / `↑` / `↓`: 候補切替（`Composing` 中は重み付き格子 DP の 3 候補＋英単語辞書一致時の `[英字]` 候補、`Converting` 中は変換候補切替）
+   - `Space` / `変換`: 変換開始・次候補へ移動（英字入力時は `[英字]` 候補も含む）
    - `Enter`: 変換して確定（`Composing` 時、`Shift+Enter` または `無変換` でひらがなのまま確定）
+   - `F10`: 入力中・変換中の生 ASCII 英字をそのまま即時確定（未入力時はアプリへ素通し）
    - `Backspace`: 入力中・変換中いずれも 1 文字削除（変換中は読みから 1 かな削除して入力中へ戻り、空になれば未入力へ。確定後はアプリへ素通し）
    - `Esc`: 確定取消・生ローマ字へ戻す（もう一度 `Esc` で入力破棄）
    - コンソールで `Ctrl+C`: フックを解除して終了
@@ -287,6 +290,7 @@ Release の単体資産としても添付します（`model_download_url` の直
   `licenses/LLVM-OpenMP-Apache-2.0-with-LLVM-exceptions.txt`）、Microsoft VC++ ランタイム DLL
   （`msvcp140.dll` / `vcruntime140.dll` / `vcruntime140_1.dll`、Microsoft の再配布条項に従う）。
   詳細は `packaging/windows/NOTICES.txt` を参照してください。
+- **組み込み英単語辞書**: `crates/tsuzuri-core/data/english_words.txt` は Debian `wamerican`（SCOWL レベル 10〜50）由来の ASCII 英単語リストを使用しています。著作権表示およびパーミッシブライセンス全文は [crates/tsuzuri-core/data/SCOWL-COPYRIGHT.txt](crates/tsuzuri-core/data/SCOWL-COPYRIGHT.txt) を参照してください。
 - Rust 依存クレートのライセンスは `Cargo.lock` の各バージョンを参照してください。
 
 ## 自動更新（リリース側）

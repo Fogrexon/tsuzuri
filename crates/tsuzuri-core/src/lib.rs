@@ -8,6 +8,7 @@
 
 pub mod config;
 pub mod converter;
+pub mod english_dict;
 pub mod frontend;
 pub mod key_layout;
 pub mod learning;
@@ -31,6 +32,10 @@ pub use converter::{
     ConversionRequest, ConversionResult, FixedDummyEngine, LocalLlamaEngine,
     OpenAiCompatibleConfig, PromptFormat, JINEN_ZENZ_CONTEXT_TAG, JINEN_ZENZ_INPUT_TAG,
     JINEN_ZENZ_OUTPUT_TAG,
+};
+pub use english_dict::{
+    build_english_candidates, classify_english_placement, is_english_candidate_eligible,
+    lookup_english_word, EnglishLookup, EnglishPlacement,
 };
 pub use frontend::{dispatch_key_event, FrontendError, InputFrontend, TextOutputSink};
 pub use key_layout::{

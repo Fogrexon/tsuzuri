@@ -188,12 +188,20 @@ impl fmt::Debug for EngineConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Input/state-machine behavior configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InputConfig {
     pub enter_behavior: EnterBehavior,
     pub max_candidates: usize,
+    /// Whether to include direct ASCII / English word candidates in conversion
+    /// (and prioritize dictionary English words). Defaults to `true`.
+    #[serde(default = "default_true")]
+    pub english_candidates: bool,
 }
 
 impl Default for InputConfig {
@@ -201,6 +209,7 @@ impl Default for InputConfig {
         Self {
             enter_behavior: EnterBehavior::ConvertAndCommit,
             max_candidates: 5,
+            english_candidates: true,
         }
     }
 }
@@ -350,6 +359,13 @@ impl TsuzuriConfig {
             match v.trim().to_ascii_lowercase().as_str() {
                 "convert_and_commit" => self.input.enter_behavior = EnterBehavior::ConvertAndCommit,
                 "commit_hiragana" => self.input.enter_behavior = EnterBehavior::CommitHiragana,
+                _ => {}
+            }
+        }
+        if let Ok(v) = env::var("TSUZURI_ENGLISH_CANDIDATES") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => self.input.english_candidates = true,
+                "0" | "false" | "no" | "off" => self.input.english_candidates = false,
                 _ => {}
             }
         }
@@ -583,6 +599,7 @@ mod tests {
         assert!(cfg.engine.endpoint.is_none());
         assert!(cfg.engine.model.is_none());
         assert!(!cfg.engine.use_left_context);
+        assert!(cfg.input.english_candidates);
         assert!(!cfg.test.accept_injected);
         assert!(!cfg.test.trace_enabled);
         assert!(cfg.test.trace_log_path.is_none());
@@ -613,6 +630,16 @@ mod tests {
         )
         .expect("parse enabled toml");
         assert!(enabled_cfg.engine.use_left_context);
+        assert!(enabled_cfg.input.english_candidates);
+
+        let eng_off = TsuzuriConfig::from_toml_str(
+            r#"
+            [input]
+            english_candidates = false
+            "#,
+        )
+        .expect("parse english_candidates=false toml");
+        assert!(!eng_off.input.english_candidates);
     }
 
     #[test]

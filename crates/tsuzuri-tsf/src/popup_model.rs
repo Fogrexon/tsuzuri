@@ -159,7 +159,7 @@ pub fn build_tsf_popup_model(view: &CompositionView) -> TsfPopupModel {
                 None
             };
 
-            let rows: Vec<TsfCandidateRow> = view
+            let mut rows: Vec<TsfCandidateRow> = view
                 .romaji_candidates
                 .iter()
                 .enumerate()
@@ -175,6 +175,16 @@ pub fn build_tsf_popup_model(view: &CompositionView) -> TsfPopupModel {
                 })
                 .collect();
 
+            if let Some(ref eng) = view.composing_english_candidate {
+                let eng_idx = view.romaji_candidates.len();
+                rows.push(TsfCandidateRow {
+                    number: eng_idx + 1,
+                    text: eng.clone(),
+                    badge: Some("[英字]".to_string()),
+                    selected: view.selected_romaji_index == eng_idx,
+                });
+            }
+
             let summary: Vec<String> = rows
                 .iter()
                 .map(|r| format!("{}:{}", r.number, r.text))
@@ -186,7 +196,7 @@ pub fn build_tsf_popup_model(view: &CompositionView) -> TsfPopupModel {
                 header_text: format!("[{mode_badge}] {}", view.preedit_text()),
                 suspicious_badge,
                 rows,
-                footer_hint: "Tab/↑↓:3候補  Space:変換  Enter:確定  Esc:生ローマ字",
+                footer_hint: "Tab/↑↓:候補  Space:変換  Enter:確定  F10:英字",
             }
         }
         ImePhase::Converting => {
@@ -203,6 +213,7 @@ pub fn build_tsf_popup_model(view: &CompositionView) -> TsfPopupModel {
                 .map(|(i, c)| {
                     let badge = c.annotation.as_deref().map(|ann| match ann {
                         "learned" => "[学習]".to_string(),
+                        "english" => "[英字]".to_string(),
                         "dummy" => "[dummy]".to_string(),
                         other => format!("[{other}]"),
                     });
@@ -226,7 +237,7 @@ pub fn build_tsf_popup_model(view: &CompositionView) -> TsfPopupModel {
                 header_text: format!("[{mode_badge}] {}", view.hiragana),
                 suspicious_badge,
                 rows,
-                footer_hint: "Space/Tab/↑↓:候補  Enter:確定  Esc:生ローマ字",
+                footer_hint: "Space/Tab/↑↓:候補  Enter:確定  F10:英字  Esc:生ローマ字",
             }
         }
     }
@@ -291,5 +302,23 @@ mod tests {
         let p = clamp_tsf_popup(1200, 680, 700, 340, 140, work);
         assert!(p.x + p.width <= work.right);
         assert!(p.y >= work.top && p.y + p.height <= work.bottom);
+
+        // English word "google" shows [英字] in both Composing (4th row) and Converting (1st row)
+        let mut eng = ImeSession::new(Box::new(FixedDummyEngine::new()));
+        for ch in "google".chars() {
+            eng.handle_key(KeyEvent::char(ch));
+        }
+        let mc = build_tsf_popup_model(&eng.view());
+        assert!(mc.visible);
+        assert_eq!(mc.rows.len(), 4);
+        assert_eq!(mc.rows[3].text, "google");
+        assert_eq!(mc.rows[3].badge.as_deref(), Some("[英字]"));
+
+        eng.handle_key(KeyEvent::key(KeyCode::Space));
+        let mv = build_tsf_popup_model(&eng.view());
+        assert!(mv.visible);
+        assert_eq!(mv.rows[0].text, "google");
+        assert_eq!(mv.rows[0].badge.as_deref(), Some("[英字]"));
+        assert!(mv.window_title.contains("google"));
     }
 }

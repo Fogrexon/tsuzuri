@@ -33,6 +33,7 @@ pub const VK_DOWN: u16 = 0x28;
 pub const VK_DELETE: u16 = 0x2E;
 pub const VK_LWIN: u16 = 0x5B;
 pub const VK_RWIN: u16 = 0x5C;
+pub const VK_F10: u16 = 0x79; // Half-width ASCII immediate commit (MS-IME compatible)
 pub const VK_LSHIFT: u16 = 0xA0;
 pub const VK_RSHIFT: u16 = 0xA1;
 pub const VK_LCONTROL: u16 = 0xA2;
@@ -201,6 +202,9 @@ where
         VK_NEXT => Some(KeyCode::PageDown),
         VK_CONVERT => Some(KeyCode::Convert),
         VK_NONCONVERT => Some(KeyCode::NonConvert),
+        // Plain F10 triggers immediate half-width ASCII commit while composing/converting.
+        // Leave Shift+F10 (context menu) and Ctrl/Alt+F10 untouched for host apps.
+        VK_F10 if !modifiers.shift && !modifiers.ctrl && !modifiers.alt => Some(KeyCode::F10),
         _ => None,
     };
     if let Some(code) = special {
@@ -394,6 +398,21 @@ mod tests {
         assert!(!is_external_edit_or_navigation_key(VK_UP, Modifiers::none()));
         assert!(!is_external_edit_or_navigation_key(VK_DOWN, Modifiers::none()));
         assert!(!is_external_edit_or_navigation_key(VK_RETURN, Modifiers::shift()));
+        assert!(!is_external_edit_or_navigation_key(VK_F10, Modifiers::none()));
         assert!(!is_external_edit_or_navigation_key(VK_PACKET, Modifiers::none()));
+
+        // Plain F10 translates to KeyCode::F10; Shift+F10 (context menu) passes through.
+        assert_eq!(
+            translate_vk_with_resolver(VK_F10, 0, Modifiers::none(), |_, _, _| {
+                panic!("F10 must not invoke ToUnicodeEx")
+            }),
+            Some(KeyEvent::key(KeyCode::F10))
+        );
+        assert_eq!(
+            translate_vk_with_resolver(VK_F10, 0, Modifiers::shift(), |_, _, _| {
+                ToUnicodeOutcome::None
+            }),
+            None
+        );
     }
 }
