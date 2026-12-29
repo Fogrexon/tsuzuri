@@ -53,10 +53,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::candidate_ui::Win32CandidateWindow;
 use crate::hook_policy::{
-    evaluate_hook_event, evaluate_ime_conflict, is_imm_actively_converting,
-    is_mouse_click_reset_message, is_self_sendinput_signature, parse_input_method_override,
-    FocusTarget, FocusTracker, ForegroundImeContext, HookOptions, HookTraceRecorder,
-    InputMethodOverrideKind, SendInputStats, LANGID_JAPANESE, TSUZURI_SENDINPUT_SIGNATURE,
+    evaluate_hook_event, evaluate_ime_conflict, is_mouse_click_reset_message,
+    is_self_sendinput_signature, parse_input_method_override, resolve_imm_status_with_fallback,
+    CachedImmStatus, FocusTarget, FocusTracker, ForegroundImeContext, HookOptions,
+    HookTraceRecorder, ImmQueryOutcome, InputMethodOverrideKind, SendInputStats, LANGID_JAPANESE,
+    TSUZURI_SENDINPUT_SIGNATURE,
 };
 use crate::key_layout::{
     build_key_state_for_tounicode, translate_vk_with_resolver, ToUnicodeOutcome,
@@ -262,10 +263,20 @@ const TSF_ACTIVE_SHM_NAME_LEGACY: &str = "Local\\TsuzuriTsfActiveState";
 const WM_IME_CONTROL_MSG: u32 = 0x0283;
 const IMC_GETCONVERSIONMODE_CMD: usize = 0x0001;
 const IMC_GETOPENSTATUS_CMD: usize = 0x0005;
+const IMM_OPEN_TIMEOUT_MS: u32 = 60;
+const IMM_CONV_TIMEOUT_MS: u32 = 40;
+const IMM_CACHE_TTL_MS: u64 = 5000;
 
 struct CachedOverride {
     value: Option<(u16, InputMethodOverrideKind)>,
     fetched_at: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct ImmCacheEntry {
+    target: FocusTarget,
+    status: CachedImmStatus,
+    updated_at: Instant,
 }
 
 struct HookRuntime {
@@ -275,6 +286,7 @@ struct HookRuntime {
     trace: SharedTrace,
     focus_tracker: FocusTracker,
     cached_override: Option<CachedOverride>,
+    cached_imm: Option<ImmCacheEntry>,
 }
 
 thread_local! {
@@ -364,9 +376,9 @@ fn is_cjk_ime_lang(lang_id: u16) -> bool {
 }
 
 /// Queries the foreground window's actual IMM open status and conversion mode.
-/// Returns `(imm_open, imm_conv_mode)` so half-width alphanumeric (`A`) mode on
-/// Windows 11 Microsoft IME is distinguished from active Japanese conversion (`あ`/`ア`/`Ａ`).
-fn query_imm_status(focus_hwnd: HWND, fg_hwnd: HWND) -> (bool, Option<u32>) {
+/// Distinguishes a genuine closed IME (`Known { open: false }`) from a transient
+/// `SendMessageTimeoutW` timeout (`TimedOut`) while MS-IME is busy processing a prior key.
+fn query_imm_status(focus_hwnd: HWND, fg_hwnd: HWND) -> ImmQueryOutcome {
     let ime_wnd = unsafe {
         let w = if !focus_hwnd.is_null() {
             ImmGetDefaultIMEWnd(focus_hwnd)
@@ -382,7 +394,10 @@ fn query_imm_status(focus_hwnd: HWND, fg_hwnd: HWND) -> (bool, Option<u32>) {
         }
     };
     if ime_wnd.is_null() {
-        return (false, None);
+        return ImmQueryOutcome::Known {
+            open: false,
+            conv_mode: None,
+        };
     }
 
     unsafe {
@@ -393,11 +408,17 @@ fn query_imm_status(focus_hwnd: HWND, fg_hwnd: HWND) -> (bool, Option<u32>) {
             IMC_GETOPENSTATUS_CMD,
             0,
             SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            25,
+            IMM_OPEN_TIMEOUT_MS,
             &mut open_result,
         );
-        if open_ok == 0 || open_result == 0 {
-            return (false, None);
+        if open_ok == 0 {
+            return ImmQueryOutcome::TimedOut;
+        }
+        if open_result == 0 {
+            return ImmQueryOutcome::Known {
+                open: false,
+                conv_mode: None,
+            };
         }
 
         let mut conv_result: usize = 0;
@@ -407,7 +428,7 @@ fn query_imm_status(focus_hwnd: HWND, fg_hwnd: HWND) -> (bool, Option<u32>) {
             IMC_GETCONVERSIONMODE_CMD,
             0,
             SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            25,
+            IMM_CONV_TIMEOUT_MS,
             &mut conv_result,
         );
         let conv_mode = if conv_ok != 0 {
@@ -415,7 +436,10 @@ fn query_imm_status(focus_hwnd: HWND, fg_hwnd: HWND) -> (bool, Option<u32>) {
         } else {
             None
         };
-        (true, conv_mode)
+        ImmQueryOutcome::Known {
+            open: true,
+            conv_mode,
+        }
     }
 }
 
@@ -456,6 +480,7 @@ fn inspect_foreground_and_handle_focus(rt: &mut HookRuntime) -> ForegroundImeCon
     let focus_changed = rt.focus_tracker.observe(focus_target);
     if focus_changed {
         rt.cached_override = None;
+        rt.cached_imm = None;
         unsafe {
             let session = &mut *rt.session;
             if session.reset_for_focus_change() {
@@ -482,12 +507,46 @@ fn inspect_foreground_and_handle_focus(rt: &mut HookRuntime) -> ForegroundImeCon
     //    Half-width alphanumeric ('A') mode reports either open=false OR
     //    (conv_mode & (IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE)) == 0, so we do NOT pass through
     //    when MS-IME is inactive/alphanumeric on Japanese Windows 11.
-    let (imm_ime_open, imm_conv_mode) = if !tsuzuri_tsf_shm_active && is_cjk_ime_lang(fg_lang_id) {
-        query_imm_status(focus_hwnd, fg_hwnd)
+    //    On transient SendMessageTimeoutW timeout (e.g. MS-IME busy processing a prior key),
+    //    fall back to the recent same-focus cached status instead of stealing the key.
+    let imm_status = if !tsuzuri_tsf_shm_active && is_cjk_ime_lang(fg_lang_id) {
+        let now = Instant::now();
+        let prev_cached = rt.cached_imm.and_then(|c| {
+            if c.target == focus_target
+                && now.duration_since(c.updated_at) <= Duration::from_millis(IMM_CACHE_TTL_MS)
+            {
+                Some(c.status)
+            } else {
+                None
+            }
+        });
+        let outcome = query_imm_status(focus_hwnd, fg_hwnd);
+        let resolved = resolve_imm_status_with_fallback(outcome, prev_cached);
+        if matches!(outcome, ImmQueryOutcome::Known { .. }) {
+            rt.cached_imm = Some(ImmCacheEntry {
+                target: focus_target,
+                status: resolved,
+                updated_at: now,
+            });
+        } else {
+            debug!(
+                fg_pid,
+                fg_tid,
+                fallback_converting = resolved.converting,
+                "IMM SendMessageTimeoutW timed out; using same-focus cached status"
+            );
+        }
+        resolved
     } else {
-        (false, None)
+        CachedImmStatus {
+            open: false,
+            conv_mode: None,
+            converting: false,
+        }
     };
-    let imm_ime_converting = is_imm_actively_converting(imm_ime_open, imm_conv_mode);
+    let imm_ime_open = imm_status.open;
+    let imm_conv_mode = imm_status.conv_mode;
+    let imm_ime_converting = imm_status.converting;
 
     // 3. Diagnostic-only HKCU InputMethodOverride (zero cost unless trace or RUST_LOG=debug is active).
     let input_method_override = if rt.options.trace_enabled
@@ -900,6 +959,7 @@ impl InputFrontend for Win32HookFrontend {
                 trace: shared_trace,
                 focus_tracker: FocusTracker::default(),
                 cached_override: None,
+                cached_imm: None,
             });
         });
 

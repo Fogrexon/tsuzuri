@@ -52,6 +52,50 @@ pub const fn is_imm_actively_converting(imm_open: bool, conv_mode: Option<u32>) 
     }
 }
 
+/// Raw result of querying the foreground window's IMM state via `SendMessageTimeoutW`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImmQueryOutcome {
+    /// Query succeeded (or window has no default IME window): state is known.
+    Known { open: bool, conv_mode: Option<u32> },
+    /// `SendMessageTimeoutW(IMC_GETOPENSTATUS)` timed out while the foreground thread
+    /// (e.g. Microsoft IME mid-conversion) was busy.
+    TimedOut,
+}
+
+/// Cached IMM state for a specific foreground focus target, used as fallback when
+/// a subsequent `SendMessageTimeoutW` times out mid-typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CachedImmStatus {
+    pub open: bool,
+    pub conv_mode: Option<u32>,
+    pub converting: bool,
+}
+
+/// Resolves an [`ImmQueryOutcome`] into `(open, conv_mode, converting)`, falling back
+/// to the last known same-focus [`CachedImmStatus`] on transient `SendMessageTimeoutW`
+/// timeouts so a busy MS-IME never causes the hook to steal mid-word keystrokes.
+#[inline]
+pub const fn resolve_imm_status_with_fallback(
+    outcome: ImmQueryOutcome,
+    cached: Option<CachedImmStatus>,
+) -> CachedImmStatus {
+    match outcome {
+        ImmQueryOutcome::Known { open, conv_mode } => CachedImmStatus {
+            open,
+            conv_mode,
+            converting: is_imm_actively_converting(open, conv_mode),
+        },
+        ImmQueryOutcome::TimedOut => match cached {
+            Some(prev) => prev,
+            None => CachedImmStatus {
+                open: false,
+                conv_mode: None,
+                converting: false,
+            },
+        },
+    }
+}
+
 /// Classification of `HKCU\Control Panel\International\User Profile\InputMethodOverride`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMethodOverrideKind {
@@ -1020,5 +1064,41 @@ mod tests {
         assert_eq!(val["ime_diag"]["fg_lang_id"], "0x0411");
         assert_eq!(val["ime_diag"]["fg_pid"], 1234);
         assert_eq!(val["ime_diag"]["fg_tid"], 5678);
+    }
+
+    #[test]
+    fn imm_timeout_preserves_cached_same_focus_converting_state() {
+        // Known active MS-IME Hiragana mode (0x0019) -> converting = true
+        let active = resolve_imm_status_with_fallback(
+            ImmQueryOutcome::Known {
+                open: true,
+                conv_mode: Some(0x0019),
+            },
+            None,
+        );
+        assert!(active.open);
+        assert!(active.converting);
+
+        // Transient SendMessageTimeoutW timeout on the next keystroke (e.g. 'I' while
+        // MS-IME is busy processing 'N') MUST preserve converting=true so hook passes through!
+        let on_timeout = resolve_imm_status_with_fallback(ImmQueryOutcome::TimedOut, Some(active));
+        assert_eq!(on_timeout, active);
+        assert!(on_timeout.converting);
+
+        // When MS-IME is genuinely closed (A mode) -> Known { open: false } clears converting=false
+        let closed = resolve_imm_status_with_fallback(
+            ImmQueryOutcome::Known {
+                open: false,
+                conv_mode: None,
+            },
+            Some(active),
+        );
+        assert!(!closed.open);
+        assert!(!closed.converting);
+
+        // Timeout while cached state was A-mode stays converting=false (hook still works)
+        let timeout_in_a_mode =
+            resolve_imm_status_with_fallback(ImmQueryOutcome::TimedOut, Some(closed));
+        assert!(!timeout_in_a_mode.converting);
     }
 }
