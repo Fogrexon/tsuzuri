@@ -14,7 +14,7 @@
 > **T-12（自動アップデート）は 11 項目中 PASS 11 / FAIL 0 / SKIP 0**（2026-12-29、run 52426923943、commit ef973c0）。ロック中 TSF DLL のロールバック・ハッシュ検証修正（`afea0e5`）で T-12-06/09/11 が PASS（4.1.7）。
 > **T-10（タスクトレイ常駐・設定画面）は 19 項目中 PASS 18 / FAIL 0 / SKIP 1**（2026-12-28、run 52304713966、commit 99a2371。バージョン表示の T-10-18 PASS、ツールチップの T-10-19 は OS API で取得できず SKIP）、詳細は 4.1.5。
 > **T-11（実モデル: llama.cpp b13712 + 最終 GGUF）は 16 項目中 PASS 16 / FAIL 0 / SKIP 0**（2026-12-27、run 52138398065、commit ea897e8）、詳細は 4.1.6。
-> **T-14〜T-17（IME 競合・Backspace・フォーカス・二重入力）は 26 項目中 PASS 25 / FAIL 1**（2026-12-29、run 52425185682、commit a8abded。T-14-05 の MS-IME A モードは PASS、T-14-01 はフックの IMM 問い合わせ 25ms タイムアウトで 1 キーだけ `process_in_hook` になり FAIL、詳細は 4.1.8）。
+> **T-14〜T-17（IME 競合・Backspace・フォーカス・二重入力）は 26 項目中 PASS 26 / FAIL 0 / SKIP 0**（2026-12-29、run 52430778682、commit 52ef3ff。実装 `d1d9648` の IMM タイムアウトフォールバック後、T-14-01 も consumed=0 で PASS）、詳細は 4.1.8。
 > **T-18（連続文の非復唱・実モデル）は 2 項目中 PASS 2 / FAIL 0 / SKIP 0**（2026-12-27、run 52138398065、commit ea897e8）。フック・TSF とも文A→文B の連続確定で A の復唱なし、詳細は 4.1.9。
 > **T-19（英単語候補・F10 即時英字確定）はフック 9 チェックすべて PASS**（2026-12-29、run 52426923943、commit ef973c0）。TSF は TSF-21〜25 で PASS（上記 T-09 25/25）。詳細は 4.1.10。
 > **回帰（T-01〜T-13 / TSF-01〜25）**: 2026-12-29 の run 52426923943（commit ef973c0、実装 `c8d54d6`・`e589903` を含む）で T-01〜T-08・T-13・T-19 は 80 項目中 PASS 79 / FAIL 0 / SKIP 1（VSCode なし）。TSF は 25/25 PASS、T-12 も 11/11 PASS。T-03 は 4 番目の英字候補（`4:nihongo`）を含む 4 候補に期待値を更新した。T-10 は run 52304713966（commit 99a2371）で 19 項目中 PASS 18 / SKIP 1（ツールチップ）。
@@ -936,7 +936,7 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 - T-11I: 最終再実行で **25/25 PASS**（T-18-01/02 を含む。2026-12-27、run 52138398065、commit ea897e8。DLL ロック対策 + VC ランタイムの `Delete /REBOOTOK`）。ロックされた DLL は再起動時削除予約のためディスクに残る（許容）。
   同梱インストーラの v0.3.0 のみを検証（他バージョンのアップグレード経路は未実施）。30 字 p95 は参考値で目標 300ms 未達。
   テストは `real-model` ジョブ（opt-in）内で実行される。
-- T-14〜T-17: **26 項目中 PASS 25 / FAIL 1**（2026-12-29、run 52425185682、commit a8abded、4.1.8）。FAIL は T-14-01 で、フックの IMM 問い合わせ 25ms タイムアウトにより 1 キーだけ `process_in_hook` になる製品側の一時的な競合（詳細は 4.1.8）。実行は `run_ime_interaction=true`（opt-in）。
+- T-14〜T-17: **26/26 PASS**（2026-12-29、run 52430778682、commit 52ef3ff、4.1.8）。T-14-01 の IMM タイムアウト競合は `d1d9648` で修正済み。実行は `run_ime_interaction=true`（opt-in）。
   テスト環境の注意（2.15）: ランナーの MS-IME は英数モードで起動するため `VK_CONVERT` でひらがなモードへ切替。フック段は
   PowerShell スレッドを en-US 配列へ一時切替して検証。TSF 段は TIP 継承のためフック段より先に実行。TSF のフォーカス移動では
   A に未確定のひらがなが残る（B への混入なし。T-16 は B への混入のみ判定）。固定辞書に「あした」が無いため T-16 の B は
@@ -950,14 +950,14 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
 
 #### 4.1.8 T-14〜T-17 IME 競合・Backspace・フォーカス・二重入力 E2E の結果 — 2026-12-27
 
-- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/52425185682
-- 実行 commit: `a8abded`（実装 `c8d54d6`・`e589903` を含む）
-- 結果: **26 項目中 PASS 25 / FAIL 1 / SKIP 0**（FAIL は T-14-01 のみ）
+- Run: https://github.com/Fogrexon/tsuzuri/actions/runs/52430778682
+- 実行 commit: `52ef3ff`（実装 `c8d54d6`・`e589903`・`d1d9648` を含む）
+- 結果: **26 項目中 PASS 26 / FAIL 0 / SKIP 0**
 
 | ID | 合否 | 実測 |
 |---|---|---|
 | T-14-00 | PASS | regsvr32 exit 0、tsuzuri-win フック起動（hookActive=True） |
-| T-14-01 | **FAIL** | フック + MS-IME（あモード）: edit=[日本語] だが `I` キー 1 回が `process_in_hook` / consumed=true（`imm_ime_open=false`, `imm_conv_mode=null` の一時的な IMM 問い合わせ失敗）。他キーは `pass_through_external_ime`（open=true, conv=0x0019, converting=true） |
+| T-14-01 | PASS | フック + MS-IME（あモード）: edit=[日本語]、9 キーすべて consumed=false、`ime_conflict=pass_through_external_ime`、`imm_ime_open=true`、`imm_conv_mode=0x0019`、`imm_ime_converting=true`（d1d9648 のタイムアウトフォールバック後） |
 | T-14-02 | PASS | フック + Tsuzuri TIP: edit=[日本語]（1 回のみ）、consumed=false、`ime_conflict=pass_through_tsuzuri_tsf`、`tsuzuri_tsf_shm_active=true` |
 | T-14-05 | PASS | 日本語環境 (0x0411) MS-IME A モード: edit=[日本語]、8 キーすべて consumed=true、`ime_conflict=process_in_hook`、`imm_ime_open=false`、`imm_conv_mode=null`、`imm_ime_converting=false`、`fg_lang_id=0x0411`、`fg_hkl=0x4110411`、`override=0x0411:ExternalTip` |
 | T-14-03 | PASS | Tsuzuri TIP のみ: edit=[日本語] |
@@ -999,15 +999,15 @@ T-01〜T-08 の詳細は 4.1.1〜4.1.3、T-09（TSF）は 4.1.4、T-10（トレ�
   before/after の空は参考値。合否は最終テキストが `日本語` のみであること（未確定が残れば混ざる）。
 - 追加 12 ケースの初回実行（run 52139762445、commit 324c9fa）は T-17-03 のみ FAIL（`selAfterCtrlA=0`、
   テストエディタが Ctrl+A を処理していなかった）。テスト側を修正（`098a2c2`）して 25/25 PASS。
-- **T-14-01 の FAIL（製品側の一時的な IME 競合）**: `c8d54d6` の実態ベース判定で、フックはキーごとに
-  `SendMessageTimeoutW(IMC_GETOPENSTATUS / IMC_GETCONVERSIONMODE, 25ms)` を IME ウィンドウへ送る。
+- **T-14-01 の一時的な IME 競合（d1d9648 で修正済み）**: `c8d54d6` の実態ベース判定で、フックはキーごとに
+  `SendMessageTimeoutW(IMC_GETOPENSTATUS / IMC_GETCONVERSIONMODE, 25ms)` を IME ウィンドウへ送っていた。
   MS-IME が前のキーを処理中だと 25ms を超えてタイムアウトし、`query_imm_status` が `(false, None)` を返して
-  `process_in_hook` になる。保存した T-14 trace では `I` (0x49) の 1 キーだけ
-  `ime_conflict=process_in_hook, imm_ime_open=false, imm_conv_mode=null, consumed=true`、前後の
-  `N/H/O/N/G/O/Space/Enter` は `pass_through_external_ime, open=true, conv=0x0019, converting=true` だった。
-  run 52312167363 では同じ原因で 4 キーが `process_in_hook` になり、確定結果が `人g` に崩れた。
-  最終テキストが `日本語` でも `consumed=true` が 1 回出るため、T-14-01 は PASS にしていない。
-  対策案: タイムアウト時に直前の変換中状態をキャッシュして使う / 再試行する / 失敗時は素通し側へ倒す。
+  `process_in_hook` になっていた（run 52312167363 では `人g` に崩れ、run 52425185682 では `I` キー 1 回だけ
+  consumed=true）。`d1d9648` でタイムアウトを 60ms/40ms に延ばし、タイムアウト時は同一フォーカス
+  （`FocusTarget`、TTL 5 秒、フォーカス切替時クリア）の直近 IMM 状態をフォールバックするよう修正。
+  run 52430778682 では 9 キーすべて `consumed=false` / `pass_through_external_ime` / `imm_ime_open=true` /
+  `imm_conv_mode=0x0019` / `imm_ime_converting=true` を確認した。T-14-05（A モード）も 8 キーすべて
+  `process_in_hook` / `consumed=true` のまま PASS。
 - `Enable-MsImeHiragana` は `VK_CONVERT` 後に 1000ms 待つよう修正（`c8d54d6` 以降、モード切替が IMM に
   反映される前に打鍵すると数キーをフックが処理するため）。
 - T-14-05 の A モードでは `VK_NONCONVERT` を送って MS-IME を半角英数にした。`imm_ime_open=false`,

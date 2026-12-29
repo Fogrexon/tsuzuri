@@ -335,9 +335,9 @@ powershell.exe -STA -NoProfile -File .\tools\win\acceptance\Invoke-ImeInteractio
 - TSF ケースは子プロセスのメモ帳が TIP を継承するよう、フック段より先に実行する。
 - T-16 の B は固定辞書に無い「あした」ではなく `nihongo`+Enter→日本語 で確認する。TSF では A に未確定の
   ひらがなが残る（B への混入が無いことを合否とする）。
-- T-14-01 は 2026-12-29 時点で **FAIL**（フックの `query_imm_status` が `SendMessageTimeoutW` 25ms タイムアウトで
-  `(false,None)` を返し、MS-IME あモードでも 1 キーだけ `process_in_hook`/consumed=true になる）。
-  詳細と trace は `docs/TESTS.md` 4.1.8。T-14-05（A モード）は PASS。
+- T-14-01 の IMM タイムアウト競合は実装 `d1d9648` で修正済み（タイムアウト 60ms/40ms + 同一フォーカスの直近 IMM 状態
+  フォールバック）。2026-12-29 の run 52430778682（commit 52ef3ff）で **26/26 PASS**。T-14-05（A モード）も PASS。
+  MS-IME の確定テキストは TSF 経由で遅れて反映されることがあるため、T-14-01 は出るまで最大 3 秒待つ。
 - マウスクリックは `SetCursorPos` + `mouse_event` の実マウス入力。TSF は 2 つのメモ帳を横並びにして B をクリックする。
 - WinForms テストエディタは Ctrl+A の SelectAll を標準で処理しないため、KeyDown で SelectAll を実装している
   （フックが Ctrl+A を素通しした時だけ発火）。
