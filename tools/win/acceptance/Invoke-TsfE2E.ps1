@@ -591,6 +591,68 @@ try {
             -Pass (($edit19 -ceq '_@「」:;ー^\') -and ($clip19.Trim() -ceq '_@「」:;ー^\')) `
             -Expected '_@「」:;ー^\' -Actual ("hkl=0x" + $npHkl.ToInt64().ToString('X') + " edit=[" + $edit19 + "] clip=[" + $clip19 + "]")
     }
+
+    # --- TSF-21: google + Space → 候補に google / Google → Enter で google ---
+    Clear-AppText -Hwnd $np.MainWindowHandle
+    Send-TextVk 'google'
+    Pump 300
+    $winBeforeEn = [TsfE2ENative]::VisibleWindows()
+    $uiaBeforeEn = Get-UiaElements -ProcessId $np.Id
+    Send-Tap -Vk 0x20; Pump 700
+    $winAfterEn = [TsfE2ENative]::VisibleWindows()
+    $uiaAfterEn = Get-UiaElements -ProcessId $np.Id
+    $newEnWin = @(); foreach ($w in $winAfterEn) { if ($winBeforeEn -notcontains $w) { $newEnWin += $w } }
+    $newEnUia = @(); foreach ($u in $uiaAfterEn) { if ($uiaBeforeEn -notcontains $u) { $newEnUia += $u } }
+    $enWinText = ($newEnWin -join ' ; '); $enUiaText = ($newEnUia -join ' ; ')
+    Save-Screenshot -Name 'tsf-english-candidates.png'
+    $enCandOk = ((($enWinText -match 'google') -and ($enWinText -match 'Google')) -or (($enUiaText -match 'google') -and ($enUiaText -match 'Google')))
+    Send-Tap -Vk 0x0D; Pump 700
+    $edit21 = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    Diag ("TSF-21 newWindows=[" + $enWinText + "] newUia=[" + $enUiaText + "] edit=[" + $edit21 + "]")
+    Add-Check -Id 'TSF-21' -Case 'メモ帳: google + Space で候補に google / Google が表示され、Enter で google を確定' `
+        -Pass ($enCandOk -and ($edit21 -ceq 'google')) -Expected '候補に google と Google、edit=[google]' `
+        -Actual ("candOk=$enCandOk edit=[" + $edit21 + "]")
+
+    # --- TSF-22: google + Space + Down → Google → Enter ---
+    Clear-AppText -Hwnd $np.MainWindowHandle
+    Send-TextVk 'google'; Pump 300
+    Send-Tap -Vk 0x20; Pump 500
+    Send-Tap -Vk 0x28; Pump 200   # Down → 2 番目 Google
+    Send-Tap -Vk 0x0D; Pump 700
+    $edit22 = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    Add-Check -Id 'TSF-22' -Case 'メモ帳: google + Space + Down + Enter で 2 番目の候補 Google を確定' `
+        -Pass ($edit22 -ceq 'Google') -Expected 'Google' -Actual ("edit=[" + $edit22 + "]")
+
+    # --- TSF-23: google + Enter → google、続けて tenki + Enter → 天気（混在） ---
+    Clear-AppText -Hwnd $np.MainWindowHandle
+    Send-TextVk 'google'; Pump 300; Send-Tap -Vk 0x0D; Pump 700
+    $edit23a = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    Send-TextVk 'tenki'; Pump 300; Send-Tap -Vk 0x0D; Pump 800
+    $edit23 = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    Add-Check -Id 'TSF-23' -Case 'メモ帳: google + Enter → google に続けて tenki + Enter → 天気（混在 google天気）' `
+        -Pass (($edit23a -ceq 'google') -and ($edit23 -ceq 'google天気')) -Expected 'google → google天気' `
+        -Actual ("afterGoogle=[" + $edit23a + "] final=[" + $edit23 + "]")
+
+    # --- TSF-24: F10 即時英字確定（辞書外 fogrex / nihongo / 変換中 nihongo） ---
+    Clear-AppText -Hwnd $np.MainWindowHandle
+    Send-TextVk 'fogrex'; Pump 300; Send-Tap -Vk 0x79; Pump 500
+    $f10a = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    Clear-AppText -Hwnd $np.MainWindowHandle
+    Send-TextVk 'nihongo'; Pump 300; Send-Tap -Vk 0x79; Pump 500
+    $f10b = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    Clear-AppText -Hwnd $np.MainWindowHandle
+    Send-TextVk 'nihongo'; Pump 300; Send-Tap -Vk 0x20; Pump 500; Send-Tap -Vk 0x79; Pump 500
+    $f10c = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    Add-Check -Id 'TSF-24' -Case 'メモ帳: F10 で fogrex → fogrex、nihongo → nihongo、変換中 nihongo → nihongo（生 ASCII を即時確定）' `
+        -Pass (($f10a -ceq 'fogrex') -and ($f10b -ceq 'nihongo') -and ($f10c -ceq 'nihongo')) `
+        -Expected 'fogrex / nihongo / nihongo' -Actual ("fogrex=[" + $f10a + "] nihongo=[" + $f10b + "] converting=[" + $f10c + "]")
+
+    # --- TSF-25: 未入力時の F10 は素通し ---
+    Clear-AppText -Hwnd $np.MainWindowHandle
+    Send-Tap -Vk 0x79; Pump 300
+    $f10Empty = [TsfE2ENative]::GetEditText($np.MainWindowHandle)
+    Add-Check -Id 'TSF-25' -Case 'メモ帳: 未入力時の F10 は素通し（テキストは空のまま）' `
+        -Pass ($f10Empty -eq '') -Expected 'edit=[]' -Actual ("edit=[" + $f10Empty + "]")
 }
 catch {
     Add-Case -Id 'TSF-04..09' -Case 'メモ帳テストの途中で例外' -Status 'FAIL' -Detail ($_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage)

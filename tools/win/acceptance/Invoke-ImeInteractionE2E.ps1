@@ -344,7 +344,9 @@ function Enable-MsImeHiragana {
     param($Np)
     $edit = [T14Native]::GetEditHwnd($Np.Hwnd)
     $hkl = [T14Native]::HklOfWindow($Np.Hwnd)
-    Send-Tap -Vk 0x1C; Pump 200
+    # モード切替（A→あ）が IMM の open/conversion mode に反映されるまで待つ。
+    # 待ちが短いと、切替前の数キーをフックが処理してしまう（c8d54d6 以降の実態ベース判定）。
+    Send-Tap -Vk 0x1C; Pump 1000
     Diag ("MS-IME: sent VK_CONVERT; edit=0x{0:X} hkl=0x{1:X}" -f $edit.ToInt64(), $hkl)
     return $true
 }
@@ -493,6 +495,8 @@ try {
     Start-Sleep -Milliseconds 400
 
     # T-14-03: TSF TIP のみ（MS-IME なし）→ Tsuzuri だけが動く
+    Set-JaLanguageProfile -Tip $script:TsuzuriTip
+    Start-Sleep -Milliseconds 300
     $np = New-Notepad
     try {
         Clear-Notepad -Np $np

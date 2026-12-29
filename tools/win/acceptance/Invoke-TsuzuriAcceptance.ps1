@@ -920,6 +920,81 @@ finally {
     }
 }
 
+# ---------------------------------------------------------------------------
+# T-19 英単語候補・F10 即時英字確定（e589903）
+# ---------------------------------------------------------------------------
+# T-19-01: google + Space → 1:google / 2:Google（日本語候補も残る）→ Enter で google
+Reset-State
+Send-Text 'google'
+Send-VkTap -Vk 0x20
+$enCand = Wait-StderrMatch -Pattern '1:google 2:Google 3:' -TimeoutMs 3000
+$enChunk = Get-StderrChunk
+Add-Check -Id 'T-19-01' -Case '英単語候補: google + Space で 1:google・2:Google が先頭に出て、日本語候補も残る' `
+    -Pass $enCand -Expected '1:google 2:Google 3:...' -Actual $enChunk
+Send-VkTap -Vk 0x0D
+$enCommit = Wait-Condition -Condition { $script:Box.Text -ceq 'google' } -TimeoutMs 2000
+Add-Check -Id 'T-19-01' -Case '英単語候補: google + Space + Enter で google を確定' -Pass $enCommit -Expected 'google' -Actual $script:Box.Text
+
+# T-19-02: google + Space + Tab → Google を選択 → Enter で Google
+Reset-State
+Send-Text 'google'
+Send-VkTap -Vk 0x20
+[void](Wait-StderrMatch -Pattern '1:google 2:Google' -TimeoutMs 3000)
+Send-VkTap -Vk 0x09   # Tab
+$enTab = Wait-StderrMatch -Pattern '1:google \[2:Google\]' -TimeoutMs 2000
+Add-Check -Id 'T-19-02' -Case '英単語候補: google + Space + Tab で 2:Google を選択' -Pass $enTab -Expected '1:google [2:Google]' -Actual (Get-StderrChunk)
+Send-VkTap -Vk 0x0D
+$enTabCommit = Wait-Condition -Condition { $script:Box.Text -ceq 'Google' } -TimeoutMs 2000
+Add-Check -Id 'T-19-02' -Case '英単語候補: Tab で選んだ Google を Enter で確定' -Pass $enTabCommit -Expected 'Google' -Actual $script:Box.Text
+
+# T-19-03: google + Enter 直接確定 → google
+Reset-State
+Send-Text 'google'
+Send-VkTap -Vk 0x0D
+$enDirect = Wait-Condition -Condition { $script:Box.Text -ceq 'google' } -TimeoutMs 2000
+Add-Check -Id 'T-19-03' -Case '英単語候補: google + Enter の直接確定で google' -Pass $enDirect -Expected 'google' -Actual $script:Box.Text
+
+# T-19-04: google 確定 + nihongo 確定 → google日本語（混在）
+Reset-State
+Send-Text 'google'; Send-VkTap -Vk 0x0D
+[void](Wait-Condition -Condition { $script:Box.Text -ceq 'google' } -TimeoutMs 2000)
+Send-Text 'nihongo'; Send-VkTap -Vk 0x0D
+$enMixed = Wait-Condition -Condition { $script:Box.Text -ceq 'google日本語' } -TimeoutMs 2500
+Add-Check -Id 'T-19-04' -Case '英単語+日本語の混在: google 確定に続けて nihongo + Enter → google日本語' -Pass $enMixed -Expected 'google日本語' -Actual $script:Box.Text
+
+# T-19-05: 辞書にない fogrex + F10 → fogrex
+Reset-State
+Send-Text 'fogrex'
+Send-VkTap -Vk 0x79   # F10
+$f10Unknown = Wait-Condition -Condition { $script:Box.Text -ceq 'fogrex' } -TimeoutMs 2000
+Add-Check -Id 'T-19-05' -Case 'F10 即時英字確定: 辞書にない fogrex + F10 → fogrex' -Pass $f10Unknown -Expected 'fogrex' -Actual $script:Box.Text
+
+# T-19-06: nihongo + F10 → nihongo（日本語ローマ字でも生 ASCII を即時確定）
+Reset-State
+Send-Text 'nihongo'
+Send-VkTap -Vk 0x79
+$f10Romaji = Wait-Condition -Condition { $script:Box.Text -ceq 'nihongo' } -TimeoutMs 2000
+Add-Check -Id 'T-19-06' -Case 'F10 即時英字確定: nihongo + F10 → nihongo（変換せず生 ASCII）' -Pass $f10Romaji -Expected 'nihongo' -Actual $script:Box.Text
+
+# T-19-07: nihongo + Space（変換中）+ F10 → nihongo
+Reset-State
+Send-Text 'nihongo'
+Send-VkTap -Vk 0x20
+[void](Wait-StderrLiteral -Text '1:日本語 2:にほんご 3:ニホンゴ')
+Send-VkTap -Vk 0x79
+$f10Converting = Wait-Condition -Condition { $script:Box.Text -ceq 'nihongo' } -TimeoutMs 2000
+Add-Check -Id 'T-19-07' -Case 'F10 即時英字確定: 変換中（nihongo + Space）に F10 → nihongo' -Pass $f10Converting -Expected 'nihongo' -Actual $script:Box.Text
+
+# T-19-08: 未入力時の F10 は素通し（状態を壊さず、次の変換が通常どおり）
+Reset-State
+Send-VkTap -Vk 0x79
+Pump-Ms 200
+$f10Empty = ($script:Box.Text -eq '')
+Send-Text 'nihongo'
+Send-VkTap -Vk 0x0D
+$f10ThenConvert = Wait-Condition -Condition { $script:Box.Text -ceq '日本語' } -TimeoutMs 2500
+Add-Check -Id 'T-19-08' -Case '未入力時の F10 は素通しし、続く nihongo + Enter は通常どおり日本語' -Pass ($f10Empty -and $f10ThenConvert) -Expected 'F10 後=空 / 最終=日本語' -Actual ("afterF10=[" + $script:Box.Text + "] finalOk=$f10ThenConvert")
+
 # T-01 続き: 二重起動しない / 終了で素に戻る
 # ---------------------------------------------------------------------------
 
